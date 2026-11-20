@@ -128,3 +128,18 @@ async def test_a_line_two_people_said_is_cut_into_two_lines_in_place():
                    ("那我做注册吧。", new, 4.375, 2.125), ("注册下周给你", b, 7.0, 2.0)]
     assert new not in (a, b) and m.lines[1].id == both.id and m.lines[2].id > last.id
     assert m.speakers.speakers[a].count == 2 and first.speaker_id == a
+
+
+async def test_live_words_go_out_as_events_but_never_into_the_record():
+    m = Meeting()
+    q = m.subscribe()
+    m.set_hearing("mic", "我们先")
+    m.set_hearing("mic", "我们先")                 # 没变就不发
+    m.set_hearing("mic", "我们先把登录")
+    assert m.snapshot()["hearing"] == {"mic": "我们先把登录"} and not m.lines
+    m.set_hearing("mic", "")
+    assert [e["hearing"] for e in drain(q)] == [{"mic": "我们先"}, {"mic": "我们先把登录"}, {}]
+    m.set_hearing("system", "线上")
+    m.set_status("listening")
+    m.set_status("off")                              # 散会：没说完的也收起来
+    assert m.hearing == {}

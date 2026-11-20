@@ -78,6 +78,7 @@ class Meeting:
         self.mic_health = "ok"                  # ok | silent（送来的一直是数字静音：麦克风被关了、没权限）
         self.system_health = "ok"               # 「我在开线上会」时这台电脑放出的声音：ok | silent（一分钟都是零，多半没给系统录音权限）
         self.humans_speaking = False
+        self.hearing: dict[str, str] = {}       # 正在说、还没说完的那段话先认出来的字，按哪一路声音分（mic / system）
         self.private = False                    # 这场会不给智能体看（MCP、下一场会的背景、查会议都读不到）
         self.recording = True                   # 有人说「这段别记」就是假，说「可以记了」再恢复
         self.started_at = 0.0
@@ -121,6 +122,7 @@ class Meeting:
         self.title = self.summary = self.polished = ""
         self.private = False
         self.recording = True
+        self.hearing = {}
         self.record_id = self.archive.new_id(self.started_at) if self.archive else ""
         self.emit("snapshot", state=self.snapshot())
 
@@ -130,6 +132,8 @@ class Meeting:
             self.status = status
             if status == "off":
                 self.ended_at = time.time()
+                self.set_hearing("mic", "")
+                self.set_hearing("system", "")
             self.emit("status", status=status)
             if status == "off":
                 self.save()
@@ -170,6 +174,16 @@ class Meeting:
                 self.on_settings(changed, source)
             self.emit("settings", settings=self.settings.to_dict(), changed=changed)
         return changed
+
+    def set_hearing(self, source: str, text: str) -> None:
+        """边说边出字：这一路声音里正在说的话到目前为止认出来的字，空字符串是说完了。只上屏，不进记录。"""
+        if self.hearing.get(source, "") == text:
+            return
+        if text:
+            self.hearing[source] = text
+        else:
+            self.hearing.pop(source, None)
+        self.emit("hearing", hearing=dict(self.hearing))
 
     def set_recording(self, on: bool) -> None:
         self.set_flag("recording", on)
@@ -356,6 +370,7 @@ class Meeting:
             "mic_health": self.mic_health,
             "system_health": self.system_health,
             "humans_speaking": self.humans_speaking,
+            "hearing": dict(self.hearing),
             "private": self.private,
             "recording": self.recording,
             "started_at": self.started_at,

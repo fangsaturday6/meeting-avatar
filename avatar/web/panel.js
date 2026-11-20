@@ -1,5 +1,5 @@
 // 设置窗口：状态 → 视图。每块界面一个函数；所有操作都走 api.js 里的接口。
-import { api, connectEvents, emptyState, esc } from './api.js';
+import { api, connectEvents, emptyState, esc, hearingText } from './api.js';
 import { listDevices } from './audio.js';
 import { fillIcons } from './icons.js';
 import { renderMarkdown } from './md.js';
@@ -79,6 +79,20 @@ function renderTranscript() {
   const el = $('transcript');
   const stick = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   el.innerHTML = lineRows(state.lines, true);
+  renderHearing(stick);
+}
+
+// 正在说、还没说完的那段话：接在记录最后一行，字随说随出，说完换成正式的一句
+function renderHearing(stick) {
+  const el = $('transcript'), text = hearingText(state);
+  if (stick === undefined) stick = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  let row = $('transcript-hearing');
+  if (!text) { if (row) row.remove(); return; }
+  if (!row) {
+    el.insertAdjacentHTML('beforeend', '<li id="transcript-hearing" class="line human hearing"><span class="who"></span><span class="text"></span></li>');
+    row = $('transcript-hearing');
+  }
+  row.querySelector('.text').textContent = text;
   if (stick) el.scrollTop = el.scrollHeight;
 }
 
@@ -433,6 +447,7 @@ function render(part) {
   renderTabs(); renderAlerts(); renderComposer(); renderEngagement();
   if (part === 'all' || part === 'tasks') renderTasks();
   if (part === 'all' || part === 'lines' || part === 'speakers') renderTranscript();
+  if (part === 'hearing') renderHearing();
   if (part === 'all' || part === 'status' || part === 'meetings') renderMeetings();
   if (part === 'all' || part === 'settings') renderSettings();
   if (part === 'all' || part === 'agents') renderAgents();

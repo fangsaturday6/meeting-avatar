@@ -134,3 +134,73 @@ def test_flush_hands_over_the_last_unfinished_utterance():
         assert got == [("你好", 0.47, 1.0)]                   # 不满一个断句窗口（512 个采样）的尾巴不算
         ears.close()
     asyncio.run(go())
+
+
+# ---------- 边说边出字 ----------
+class TalkVad(FakeVad):
+    """从第 a 个采样说到第 b 个；停够半秒交出整段。cut：说到这里先硬切一段（最长一段到了），人还接着说。"""
+
+    def __init__(self, a: int, b: int, cut: int | None = None):
+        super().__init__(a)
+        self.a, self.b, self.cut = a, b, cut
+
+    def accept_waveform(self, win):
+        before, self.fed = self.fed, self.fed + len(win)
+        if self.cut is not None and before < self.cut <= self.fed:
+            self.out.append(SimpleNamespace(start=self.a, samples=[0.1] * (self.cut - self.a)))
+        end = self.b + SAMPLE_RATE // 2
+        if before < end <= self.fed:
+            first = self.a if self.cut is None else self.cut
+            self.out.append(SimpleNamespace(start=first, samples=[0.1] * (self.b - first)))
+
+    def is_speech_detected(self):
+        return self.a <= self.fed < self.b + SAMPLE_RATE // 2
+
+
+def talking_ears(vad):
+    ears, got = fake_ears(0)
+    ears._vad = vad
+    ears.recognize = lambda samples, lead, note=False: f"{len(samples) / SAMPLE_RATE:.1f}"   # 认出来的「字」就是有几秒
+    shown = []
+    ears.on_partial = shown.append
+    return ears, got, shown
+
+
+async def talk(ears, seconds: float):
+    for _ in range(int(seconds * 10)):
+        ears.feed(silence(0.1))
+        await asyncio.sleep(0.01)        # 让线程池里认完的半截有机会回到事件循环
+    await ears.drain()
+
+
+def test_words_show_up_while_still_talking_and_clear_once_the_line_is_in():
+    async def go():
+        ears, got, shown = talking_ears(TalkVad(SAMPLE_RATE, 5 * SAMPLE_RATE))    # 第 1 秒说到第 5 秒
+        await talk(ears, 7)
+        partial = [float(s) for s in shown if s]
+        assert len(partial) >= 3 and partial == sorted(partial)           # 说着的时候每秒出一次，越认越长
+        assert partial[0] >= 1.0 and partial[-1] <= 4.6                   # 从这段话开头认起（多带半秒）
+        assert got == [("你好", 4.0, 1.0)] and shown[-1] == ""           # 正式那句交出去了，半截收起来
+        ears.close()
+    asyncio.run(go())
+
+
+def test_after_a_hard_cut_the_live_words_start_from_the_cut():
+    async def go():
+        ears, got, shown = talking_ears(TalkVad(SAMPLE_RATE, 8 * SAMPLE_RATE, cut=5 * SAMPLE_RATE))
+        await talk(ears, 10)
+        assert [g[1] for g in got] == [4.0, 3.0]
+        after = shown[shown.index("") + 1:]                               # 第一段交出去之后
+        assert [float(s) for s in after if s] and all(float(s) <= 3.5 for s in after if s)   # 切点之后的 3 秒加上收尾那半秒静音
+        ears.close()
+    asyncio.run(go())
+
+
+def test_no_live_words_without_a_listener():
+    async def go():
+        ears, got, _ = talking_ears(TalkVad(SAMPLE_RATE, 3 * SAMPLE_RATE))
+        ears.on_partial = None
+        await talk(ears, 4)
+        assert got == [("你好", 2.0, 1.0)]
+        ears.close()
+    asyncio.run(go())

@@ -139,6 +139,8 @@ class Hub:
         self.system_ears = Ears(lambda: self._speech("system", True), lambda ago=0.0: self._speech("system", False, ago),
                                 self._heard_system)
         self.floor.voice_probe = self.ears.who
+        self.ears.on_partial = lambda text: self._partial("mic", text)
+        self.system_ears.on_partial = lambda text: self._partial("system", text)
         self.audio_store = audio_store or AudioStore()
         self.audio = AudioIn(self.meeting, self.ears, self.audio_store)    # 形象页送来的声音都从这里进
         self.system_audio = AudioIn(self.meeting, self.system_ears, self.audio_store, channel="system")
@@ -155,6 +157,12 @@ class Hub:
             self.floor.on_speech_start()
         elif not now and (was or self.meeting.humans_speaking):
             self.floor.on_speech_end(ago)
+
+    def _partial(self, channel: str, text: str) -> None:
+        """说到一半先认出来的字，先上屏。它自己在说话时不出（麦克风和系统声音里都混着它自己的声音）。"""
+        if text and (self.floor.playing or not self.meeting.active):
+            text = ""
+        self.meeting.set_hearing(channel, text)
 
     async def _heard(self, text: str, embedding=None, seconds: float = 10.0, at: float | None = None):
         """麦克风认出一句话：交给接话逻辑，再把识别结果连同声纹记进这场会的录音目录。

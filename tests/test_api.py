@@ -748,6 +748,21 @@ def test_two_channels_make_one_signal_and_its_own_voice_never_cuts_it_off(client
     hub.floor._attempt = None
 
 
+def test_live_words_reach_the_state_but_not_its_own_voice(client):
+    hub = client.hub
+    hub.ears.on_partial("我们先")                             # 没开会：不出
+    assert client.get("/api/state").json()["hearing"] == {}
+    client.post("/api/meeting/start")
+    hub.ears.on_partial("我们先把登录")
+    hub.system_ears.on_partial("线上")
+    assert client.get("/api/state").json()["hearing"] == {"mic": "我们先把登录", "system": "线上"}
+    hub.ears.on_partial("")
+    hub.floor._attempt = type("A", (), {"playing": True})()  # 它正在说：听到的多半是它自己
+    hub.system_ears.on_partial("线上的人说")
+    assert client.get("/api/state").json()["hearing"] == {}
+    hub.floor._attempt = None
+
+
 def test_in_a_call_what_leaks_from_the_speakers_into_the_mic_is_dropped(client):
     """没戴耳机：线上的人说的话从扬声器漏进麦克风，又被当成你说的记一遍。对得上系统声音里的话就丢掉。"""
     import asyncio

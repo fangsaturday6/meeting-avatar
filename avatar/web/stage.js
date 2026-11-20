@@ -6,7 +6,7 @@
 //          ?model=名字 指定用 models/ 里的哪个形象，?model=0 用代码搭的那个（挑形象时对比用）；
 //          ?mouth=0.8 嘴张到多大（0~1，看说话时的口型用）；?turn=135 转过多少度站着（看侧面和背面用）；
 //          ?act=idle-jump 反复播某一个小动作（调动作用）。
-import { api, clockText, connectEvents, emptyState, esc, STATUS_TEXT } from './api.js';
+import { api, clockText, connectEvents, emptyState, esc, hearingText, STATUS_TEXT } from './api.js';
 import { createAudioHost } from './audio.js';
 import { mountAvatar } from './avatar.js';
 import { fillIcons } from './icons.js';
@@ -103,15 +103,28 @@ function renderBoard() {
   }
 }
 
-// 字幕三选一：它在说的话 > 刚听到的话 > 后台任务进度
+// 字幕只留最后两行（按字幕宽度算能放几个字）：长话从开头删到一个标点后面，前面补「…」
+function tail(text, el) {
+  const style = getComputedStyle(el);
+  const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const max = Math.max(16, 2 * Math.floor(width / parseFloat(style.fontSize)) - 4);
+  if (text.length <= max) return text;
+  const cut = text.slice(-max), mark = cut.slice(0, Math.floor(max / 3)).search(/[，。？！；、,.?!;]/);
+  return '…' + (mark >= 0 ? cut.slice(mark + 1) : cut);
+}
+
+// 字幕四选一：它在说的话 > 正在听的话（边说边出字）> 刚听到的话 > 后台任务进度
 function renderCaption() {
-  const el = $('caption'), work = running();
+  const el = $('caption'), work = running(), live = hearingText(state);
   if (ui.caption) {
     el.dataset.kind = 'bot';
     el.innerHTML = `<span>${esc(ui.caption)}</span>`;
+  } else if (live) {
+    el.dataset.kind = 'hearing';
+    el.innerHTML = `<span>${esc(tail(live, el))}</span>`;
   } else if (ui.heard) {
     el.dataset.kind = 'heard';
-    el.innerHTML = `<span><b>${esc(ui.heard.speaker)}</b>${esc(ui.heard.text)}</span>`;
+    el.innerHTML = `<span><b>${esc(ui.heard.speaker)}</b>${esc(tail(ui.heard.text, el))}</span>`;
   } else if (work.length && state.board_task_id === null) {
     el.dataset.kind = 'work';
     el.innerHTML = `<span>${esc(work[work.length - 1].progress || '正在处理')}</span>`;
@@ -188,6 +201,7 @@ function noteHeard() {
 function render(part) {
   if (part === 'all') ui.lastLineId = state.lines.length ? state.lines[state.lines.length - 1].id : -1;
   if (part === 'lines') return noteHeard();
+  if (part === 'hearing') return renderCaption();
   renderScene(); renderAlerts(); renderDock(); renderClock();
   if (part === 'all' || part === 'tasks') { renderBoard(); renderCaption(); }
   if (part === 'all' || part === 'status') syncAudio();

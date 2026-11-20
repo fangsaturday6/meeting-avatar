@@ -20,7 +20,7 @@ body { overflow: hidden; }
 /* 字幕：压在它脚下 */
 #caption { position: absolute; left: 0; right: 0; bottom: 84px; margin: 0; padding: 0 7vw; text-align: center; font-size: clamp(16px, 2.6vmin, 30px); line-height: 1.45; font-weight: 500; text-wrap: balance; pointer-events: none; transition: opacity .3s ease; }
 #caption span { display: inline; padding: .18em .6em; border-radius: .5em; background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-#caption[data-kind="heard"], #caption[data-kind="work"] { color: var(--ink2); font-size: clamp(14px, 2vmin, 22px); font-weight: 400; }
+#caption[data-kind="heard"], #caption[data-kind="hearing"], #caption[data-kind="work"] { color: var(--ink2); font-size: clamp(14px, 2vmin, 22px); font-weight: 400; }
 #caption[data-kind="work"] { color: var(--thinking); }
 #caption b { font-weight: 600; margin-right: .5em; }
 #caption:empty { opacity: 0; }
@@ -70,6 +70,7 @@ body { overflow: hidden; }
 
 /* 很窄的窗口：开会时间单独占一行，按钮挤紧一点，免得两头被截掉 */
 @media (max-width: 400px) {
+  #caption { bottom: 112px; }     /* 控制条在窄屏上折成两行，更高 */
   #dock, #stage[data-board="on"] #dock { left: 0; right: 0; width: fit-content; max-width: calc(100% - 16px); margin: 0 auto; transform: none; flex-wrap: wrap; justify-content: center; gap: 2px; border-radius: 22px; }
   #dock .icon-btn { width: 34px; height: 34px; }
   #btn-start { padding: 0 18px; }

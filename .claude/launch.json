@@ -33,6 +33,20 @@
         "8767"
       ],
       "port": 8767
+    },
+    {
+      "name": "avatar-demo-autoplay",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "python",
+        "-m",
+        "avatar.demo",
+        "--port",
+        "8768",
+        "--autoplay"
+      ],
+      "port": 8768
     }
   ]
 }

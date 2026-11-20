@@ -44,6 +44,8 @@ DESIGN_HTML = """<!doctype html><meta charset="utf-8"><title>登录页</title>
 GLOSSARY = "# 公司\n青禾科技：公司名\n企微\n回价：供应商回复的报价\n\n# 会上的人\n张总\n李工\n"
 PACE = 1.0   # 演示节奏的倍数；测试里调快
 SCRIPT = [  # (等几秒, 谁, 说什么)
+    (1.5, "张总", "我先说一下背景，这次登录页改版主要是因为上个月注册转化掉得厉害，用户反馈验证码老是收不到，"
+                  "第三方登录的入口也藏得太深，今天大家把方案定下来，下周开始排期"),     # 一段长话：看边说边出字
     (1.5, "张总", "登录先做手机号还是微信？"),
     (2.0, "李工", "小克你怎么看"),
     (6.0, "李工", "查一下飞书有没有发消息的接口"),
@@ -176,9 +178,15 @@ class DemoHub(Hub):
         for wait, who, text in SCRIPT:
             await asyncio.sleep(wait)
             self.floor.on_speech_start()
-            await asyncio.sleep(min(2.0, 0.12 * len(text)))
+            took = min(8.0, 0.12 * len(text))
+            steps = max(2, round(took))       # 边说边出字：和真耳朵一样，说着的时候约每秒先上屏一截
+            for k in range(1, steps):
+                await asyncio.sleep(took / steps)
+                self._partial("mic", text[: len(text) * k // steps])
+            await asyncio.sleep(took / steps)
             self.floor.on_speech_end()
             await self.floor.on_utterance(text, speaker_name=who)
+            self._partial("mic", "")
         await asyncio.sleep(14)
         await self.floor.stop()
 

@@ -53,6 +53,9 @@ export const api = {
   importGlossary: (name, text) => call('POST', '/api/glossary/import', { name, text }),
 };
 
+// 正在说的那段话先认出来的字。两路同时有人说时取线上那一路（麦克风那一路多半是附和）
+export const hearingText = (state) => (state.hearing && (state.hearing.system || state.hearing.mic)) || '';
+
 function upsert(list, item) {
   const i = list.findIndex((x) => x.id === item.id);
   if (i >= 0) list[i] = item; else list.push(item);
@@ -66,6 +69,7 @@ export function reduce(state, ev) {
     case 'flag': state[ev.name] = ev.value; return 'status';
     case 'ready': state.ready = ev.ready; return 'status';
     case 'line': upsert(state.lines, ev.line); return 'lines';
+    case 'hearing': state.hearing = ev.hearing; return 'hearing';
     case 'speaker':
       upsert(state.speakers, ev.speaker);
       for (const l of state.lines) if (l.who === 'human' && l.speaker_id === ev.speaker.id) l.speaker = ev.speaker.name;
@@ -89,6 +93,7 @@ export function reduce(state, ev) {
 export function emptyState() {
   return {
     status: 'off', started_at: 0, muted: false, brain_ok: true, stage_online: false, humans_speaking: false,
+    hearing: {},        // 正在说、还没说完的那段话先认出来的字（mic / system 各一份），说完了就收起来
     mic_online: true,   // 接通声音的窗口有没有把麦克风的声音送到后台；后台没报之前先当它有
     mic_health: 'ok',   // silent = 送来的一直是数字静音（麦克风被关了、没权限）
     system_health: 'ok',   // 「我在开线上会」时这台电脑放出的声音；silent = 一分钟都是零
