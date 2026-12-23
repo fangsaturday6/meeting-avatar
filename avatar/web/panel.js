@@ -392,6 +392,8 @@ async function saveCloudKey(remove = false) {
   if (r.ok) {
     state.cloud_asr = r.data;
     ui.cloudNote = remove ? (r.data.has_key ? '已删除本机密钥，环境变量仍生效。' : '已删除本机密钥。') : '密钥已保存。';
+    clearTimeout(ui.cloudNoteTimer);
+    ui.cloudNoteTimer = setTimeout(() => { ui.cloudNote = ''; renderCloud(); }, 3000);
   }
   renderCloud();
 }
@@ -559,6 +561,10 @@ async function renderDevices() {
 // ---------- 调度 ----------
 let wasOff = true;
 function render(part) {
+  if (part === 'all' || (part === 'settings' && ui.lastCloud !== state.cloud_asr)) {
+    ui.lastCloud = state.cloud_asr;
+    ui.cloudNote = ui.cloudError = '';
+  }
   if (part === 'meetings' && ui.reader.id && state.minutes_result && state.minutes_result.id === ui.reader.id
       && state.minutes_result.state !== 'running') loadReader();     // 纪要整理完了：重新读这场会
   if (wasOff && state.status !== 'off' && ui.view === 'list') ui.view = null;   // 会议开始：从列表切回这场会

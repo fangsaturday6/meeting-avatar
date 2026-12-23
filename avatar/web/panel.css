@@ -118,7 +118,9 @@ button.who:hover { color: var(--ink); text-decoration: underline; }
 #btn-cloud-remove { border: 0; background: transparent; padding: 2px 0; }
 #btn-cloud-remove:hover { color: var(--danger); }
 .cloud-entry .text-btn { border-radius: 10px; padding: 8px 16px; }
-.cloud-entry .text-btn:disabled { background: var(--hover); color: var(--ink2); }
+.cloud-entry .text-btn:disabled { background: var(--hover); border-color: var(--line); color: var(--ink2); }
+#set-cloud-rehear { accent-color: var(--ink); }
+#cloud-disclosure span { white-space: nowrap; }
 
 /* 常用词：标题、词数、导入按钮一行，下面是词表本身 */
 #glossary { display: grid; gap: 5px; }

@@ -421,9 +421,16 @@ async def test_noise_from_others_does_not_make_it_swallow_a_ready_answer():
     floor.on_speech_end()
     await floor.on_utterance("嗯", speaker_name="李四")            # 一声附和：不值得重想
     assert brain.cancels == 0
-    for _ in range(4):                                             # 电视一句接一句
+    # 让电视声持续到四句话都到达。按合成进度送下一句，避免依赖系统能否精确睡 10ms。
+    m.settings.hold = 5.0
+    floor.on_speech_start()
+    for expected in (2, 3):
         await floor.on_utterance("皇后娘娘驾到", speaker_name="电视")
-        await asyncio.sleep(0.01)
+        await settle(lambda: len(mouth.said) == expected and m.status == "waiting")
+    for _ in range(2):
+        await floor.on_utterance("皇后娘娘驾到", speaker_name="电视")
+    assert not player.played
+    floor.on_speech_end()
     await settle(lambda: len(brain.prompts) == 4 and m.status == "listening")
     assert player.texts == ["先做登录。"]          # 最多重想两次，然后一定说出口；之后的电视声它不理
     assert brain.cancels == 2 and "无关的声音" in brain.prompts[1]

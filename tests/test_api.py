@@ -990,7 +990,7 @@ def test_cloud_key_controls_are_separate_from_upload_consent(client, monkeypatch
     state = client.get("/api/state")
     assert key not in state.text and state.json()["cloud_asr"] == saved.json()
     assert state.json()["settings"]["cloud_rehear"] is False
-    for bad in ("invalid format", key * 15, "   "):
+    for bad in ("invalid format", key * 15, "   ", "#example123"):
         reply = client.put(path, json={"key": bad})
         assert reply.status_code in (400, 422) and bad not in reply.text
         assert cloud_ears.key() == key

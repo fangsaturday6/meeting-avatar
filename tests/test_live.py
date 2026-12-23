@@ -19,7 +19,7 @@ async def test_ears_hear_one_sentence():
         pytest.skip("模型还没下载")
     events, got = [], []
 
-    async def on_utt(text, emb, seconds=0.0):
+    async def on_utt(text, emb, seconds=0.0, at=None):
         got.append((text, emb, seconds))
 
     ears = Ears(lambda: events.append("start"), lambda ago: events.append("end"), on_utt)
@@ -44,7 +44,7 @@ async def test_coughs_and_chairs_do_not_become_words():
         pytest.skip("模型还没下载")
     got = []
 
-    async def on_utt(text, emb, seconds=0.0):
+    async def on_utt(text, emb, seconds=0.0, at=None):
         got.append(text)
 
     ears = Ears(lambda: None, lambda ago: None, on_utt)
@@ -74,7 +74,7 @@ async def test_first_word_survives_the_cut():
         pytest.skip("模型还没下载")
     got, handed = [], []
 
-    async def on_utt(text, emb, seconds=0.0):
+    async def on_utt(text, emb, seconds=0.0, at=None):
         got.append((text, seconds))
 
     ears = Ears(lambda: None, lambda ago: None, on_utt)

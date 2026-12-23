@@ -68,7 +68,7 @@ def save_key(value: str) -> None:
         KEY_FILE.unlink(missing_ok=True)
         return
     value = value.strip()
-    if not re.fullmatch(r"[\x21-\x7e]{8,200}", value):
+    if value.startswith("#") or not re.fullmatch(r"[\x21-\x7e]{8,200}", value):
         raise ValueError("密钥格式不对")
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     # 临时文件创建时就只有本人可读写。写完再替换，保存失败仍能用原来的密钥。

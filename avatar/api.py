@@ -392,6 +392,9 @@ class Hub:
             return None
 
         async def allowed() -> bool:
+            # 删除或更换密钥后，后续分块和重试都不能再使用旧凭据。
+            if await asyncio.to_thread(cloud_ears.key) != api_key:
+                return False
             # 历史会议重新分人时用的是临时副本。每次发出录音前再读一次私密标记。
             if m is not self.meeting:
                 meta = await asyncio.to_thread(self.archive.meta, mid)

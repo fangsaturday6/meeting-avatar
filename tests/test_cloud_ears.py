@@ -198,7 +198,7 @@ async def test_when_the_cloud_fails_the_local_rehear_takes_over(hub, monkeypatch
     assert hub.meeting.lines[0].text == "其可也是一块。"
 
 
-@pytest.mark.parametrize("change", ["private", "disabled", "archived"])
+@pytest.mark.parametrize("change", ["private", "disabled", "archived", "removed", "replaced"])
 async def test_cloud_rechecks_before_next_block(hub, monkeypatch, change):
     from copy import copy
     m = hub.meeting if change != "archived" else copy(hub.meeting)
@@ -212,6 +212,8 @@ async def test_cloud_rechecks_before_next_block(hub, monkeypatch, change):
             hub.meeting.private = True
         if change == "disabled":
             hub.settings.cloud_rehear = False
+        if change in ("removed", "replaced"):
+            cloud_ears.save_key("" if change == "removed" else "new-test-key")
         return ""
 
     monkeypatch.setattr(cloud_ears, "recognize", recognize)

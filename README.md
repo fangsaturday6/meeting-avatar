@@ -1,6 +1,6 @@
 <p align="center"><img src="app/icon.png" width="120" alt="小克"></p>
 <h1 align="center">会议数字人</h1>
-<p align="center">跑在你自己电脑上的 AI 与会者：陪你开会，也可以替你去开会。</p>
+<p align="center">小克能听懂中文会议，等人说完再接话，会后把结论和待办写进 Markdown。</p>
 <p align="center">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT">
   <img src="https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon)-lightgrey" alt="macOS">
@@ -16,24 +16,52 @@
 </p>
 <p align="center"><sub>在听 · 在想 · 想发言 · 在说</sub></p>
 
-> **meeting-avatar** — an AI attendee that runs on macOS or Windows x64 (experimental). It listens to multi-speaker meetings, waits for its turn,
-> stops when interrupted, looks things up in the background, and writes the minutes afterwards. Speech recognition,
-> voice activity detection, speaker identification and speech synthesis run locally by default. The brain is the `claude` or `codex` CLI
-> you are already logged in to. The interface and the recognition models are tuned for Mandarin Chinese.
+[快速安装](#安装) · [语音识别实测](#语音识别实测) · [配置通义千问](#配置通义千问) · [选择会议大脑](#切换会议大脑) · [会议记录](#会议记录) · [隐私](#隐私) · [开发接口](#接口)
 
-## 它是什么
+**小克**是运行在电脑上的 AI 与会者。你可以带它参加当面讨论或线上会议，也可以让它单独入会。
 
-你的 AI 分身，陪你开会，也可以替你去开会：
+- **开会时**，它在本机生成实时字幕、区分说话人。你可以随时打断它，也可以让它少说、只听。
+- **需要查证时**，让它在后台查代码、找资料、翻之前的会议或做一版设计稿，完成后再向大家汇报。
+- **散会后**，它按说话人整理逐句记录，把结论、待办和未决问题写进纪要。点击纪要里的时间就能跳回对应的对话。
 
-- **会接话**：听得懂多人讨论，等别人把话说完再接，别人一插话就停下。
-- **会干活**：能在后台查代码、联网查资料、翻以前的会议、出设计稿，查完口头汇报。
-- **会记录**：散会后自动整理纪要（结论、待办、没定的事），你自己的 Claude Code、Codex 和别的智能体可以直接读到每一场会。
-- **在本机**：实时语音识别、断句、声纹和默认嗓音在本地运行。启用云端重听会上传录音和常用词。会议大脑可选本机已登录的 Codex 或 Claude，会议文字会交给所选服务处理。
-- **两种会都行**：当面开会和线上会议（腾讯会议、飞书等）共用同一套。
+实时字幕用本机 **SenseVoice**，无需百炼密钥。可选的**通义千问**负责会后重听。接话和写纪要由本机登录的 **Codex 或 Claude** 完成，会议文字会交给所选服务处理。
+
+> **meeting-avatar** is a Mandarin-speaking AI meeting participant for macOS and Windows x64 (experimental).
+> It transcribes speech locally, uses Codex or Claude for conversation and minutes, and can optionally send audio and glossary terms to Qwen for a second transcription after the meeting.
+
+## 语音识别实测
+
+**同一段三人抢话录音，开启通义千问重听后，最终逐句记录的字错率从 24.6% 降到 17.0%，下降 7.6 个百分点。**
+两人对话也有改善。重听发生在散会后，开会时看到的字幕仍由本机生成。
+
+| AliMeeting 公开录音 | 本机重听 · SenseVoice | 云端重听 · Qwen3-ASR-Flash | 字错率下降 |
+|---|---:|---:|---:|
+| 两人对话 · `R8009_M8018` | 11.0% | **8.6%** | 2.4 个百分点 |
+| 三人抢话 · `R8008_M8013` | 24.6% | **17.0%** | 7.6 个百分点 |
+
+上表是 2026-12-14 按项目完整流程跑出的结果，语音活动检测（VAD）阈值为 0.3。字错率（CER）越低越好，计算时把认错、多出和漏掉的字数相加，再除以人工转写字数。双方都去掉标点和语气词。这里比较逐句记录，不计入大模型润色后的整理稿。
+
+### 同一段录音，和腾讯会议、飞书妙记比
+
+三人录音从第 322 秒开始，约 8.2 分钟，人工转写 1,890 字。下表沿用 2026-11-19 保存的本机断句结果（VAD 阈值 0.5），并列出 12 月 14 日在同一段音频上做的千问实验。**这组实验与上表的断句参数和处理流程不同，数字应在各表内比较。**
+
+| 转写方式 | 字错率 ↓ | 认错 | 多出 | 漏掉 | 说话人归属正确的时长占比 ↑ |
+|---|---:|---:|---:|---:|---:|
+| 小克 · SenseVoice 本机重听 | 31.6% | 125 | 19 | 453 | 82% |
+| 腾讯会议 | 25.7% | 134 | 27 | 325 | 75% |
+| 飞书妙记 | 26.1% | 80 | 30 | 383 | 79% |
+| 千问 · 逐句识别 | 27.4% | 66 | 18 | 433 | — |
+| 千问 · 连续录音分块识别 | **17.6%** | 44 | 28 | 260 | — |
+
+这段录音里，逐句交给千问仍漏了 433 个字。让它听连续录音后，漏字降到 260 个，能补回一些本机断句时跳过的抢话。小克因此在会后按最长 170 秒分块重听，再把文字对齐到原来的说话人和时间。
+
+只有这段三人录音做了跨产品对比。腾讯会议取网页逐字稿，飞书妙记取导出的 TXT。数字写成汉字或阿拉伯数字也会影响得分。千问只测听写，未单独评估说话人归属。这些样本无法代表其他会议或产品版本。
+
+[评测记录与参数](docs/superpowers/plans/2026-11-13-recording-roadmap.md) · [跨产品评分脚本](tools/vendor_bench.py) · [完整流程评测](tools/meeting_bench.py)
 
 ## 需要什么
 
-| | |
+| 项目 | 要求 |
 |---|---|
 | 电脑 | macOS（Apple 芯片，M1 / 16GB 上实测）或 [Windows x64（实验支持）](#windows-x64)。Linux 暂未适配 |
 | [uv](https://docs.astral.sh/uv/) | 装依赖和运行后台。Python（3.11 或 3.12）由它准备，不用自己装 |
@@ -43,6 +71,8 @@
 
 ## 安装
 
+使用 Windows 请直接看 [Windows x64](#windows-x64)。下方命令适用于 macOS。
+
 ```bash
 git clone https://github.com/fangsaturday6/meeting-avatar.git
 cd meeting-avatar
@@ -51,7 +81,7 @@ uv run python -m avatar.models      # 下载本地语音模型（约 440MB，逐
 uv run python -m avatar             # 启动
 ```
 
-然后用 Chrome 打开 http://127.0.0.1:8765/ ，点「开始」，对它说话。
+用 Chrome 打开[主窗口](http://127.0.0.1:8765/)，在[设置](http://127.0.0.1:8765/panel#settings)里选好已登录的会议大脑，点「开始」并允许使用麦克风。
 以后拉了新代码再跑一次 `uv run python -m avatar.models`，缺的模型（比如换了新版的断句模型）会补上，已有的不重下。
 
 想先看看长什么样，不下载模型、不需要登录也行：
@@ -101,6 +131,20 @@ cd app && npm ci && npm run pack
 
 Python 默认使用清华镜像，Electron 安装脚本默认使用 npmmirror。Windows 如需从 GitHub 下载 Electron，可在运行 `npm.cmd ci` 前设置 `$env:ELECTRON_MIRROR = "https://github.com/electron/electron/releases/download/v"`。
 
+## 配置通义千问
+
+从小克底部进入 **设置 → 语音识别**，位置在「会议大脑」下方。只用本机转写可以跳过这一步。
+
+<img src="docs/images/speech-recognition.png" width="380" alt="语音识别设置，显示会后重听开关、百炼 API Key 配置状态、保存和删除密钥按钮">
+
+1. 在「百炼 API Key」输入阿里云百炼密钥，点「保存」或按回车。「已配置」表示后台能读取密钥，实际调用时才会验证模型权限。
+2. 确认可以上传录音和常用词后，勾选「会后用通义千问重听」。开关默认关闭，保存密钥不会自动开启。开会前请确认「录音」没有选「不留」。
+3. 散会后，小克用 `qwen3-asr-flash` 重听，再整理纪要。设为「不给智能体看」的会议跳过云端重听。没有密钥或云端全部失败时，有录音就用本机重听。部分分块失败时，保留对应的会中原文。
+
+**更换或停用**　输入新密钥再保存即可替换。关闭重听可保留密钥，点「删除密钥」并确认才会删除本机文件。已经发出的请求无法撤回，详见[隐私](#隐私)。
+
+密钥单独保存在 `workspace/dashscope_key.txt`，页面不会回显。后台优先读取环境变量 `DASHSCOPE_API_KEY`。显示「已配置 · 环境变量」时，请在启动后台的环境中修改并重启，页面上的密钥管理会禁用。
+
 ## 切换会议大脑
 
 点小克窗口底部的设置，进入「设置」页，在顶部「会议大脑」选 **Codex** 或 **Claude**。选完自动保存。
@@ -122,7 +166,7 @@ Python 默认使用清华镜像，Electron 安装脚本默认使用 npmmirror。
 | 窗口 | 里面有什么 |
 |---|---|
 | 主窗口 | 只有它本人。状态看颜色和动作：闭眼=没开会，青=在听，紫=托下巴在想，琥珀=举手想发言，橙红=在说；头顶有光球在转=后台在干活；话筒翻上去=已静音 |
-| 设置窗口 | 「记录」：对话、任务、打字发言、派任务、以前的会议和纪要；「设置」：会议背景、陪我还是替我开会、它说多少、场景、名字、嗓音、麦克风和扬声器、把会议记录接给你自己的智能体等 |
+| 设置窗口 | 「记录」：对话、任务、打字发言、派任务、以前的会议和纪要；「设置」：会议背景、陪我还是替我开会、它说多少、场景、语音识别、百炼 API Key、名字、嗓音、麦克风和扬声器、把会议记录接给你自己的智能体等 |
 
 主窗口底部的控制条：会前是「开始」和设置；开会后是静音、让它停下、结束会议、会议记录、设置，鼠标动一下才出现。
 同样的操作在菜单栏「会议」里也有，带快捷键。
@@ -233,7 +277,7 @@ macOS 开发时从终端用 `npx electron .` 启动的话，系统会把录音�
 - 散会后自动整理纪要（别人说了不到 3 句的不整理，可以手动点）：标题、概要、结论、待办、没定的事，
   写在文件最前面。下一场会开始时，它会先看上一场的纪要，所以接得上「上次说的那个」。
 - 记录是整理过的，不是识别结果原样照搬，分三层：
-  - **听的时候**：咳嗽、喘气、挪椅子这类杂音不当成话（断句模型挡一道，识别结果再挡一道）。
+  - **听的时候**：断句和识别会过滤部分咳嗽、喘气和挪椅子的杂音。低频噪声仍可能被识别成简短的回答，重要结论请核对录音。
   - **写记录时**：语气词（嗯、呃）、拖音和口吃式的重复（「他他他就」）去掉，同一个人连着说的话并成一段。
     只删不改，别的字一个不动。「嗯」这种附和不进记录，但它自己听得到（靠这个知道对方在听）。
   - **散会后**：纪要写好后，让所选大脑把对话书面化成「整理稿」——改同音字和错字、去掉「那个、就是、然后」
@@ -259,13 +303,7 @@ macOS 开发时从终端用 `npx electron .` 启动的话，系统会把录音�
 - 留了录音的话，再按声纹**找换人的地方**：几个人抢着说、不停顿地一个接一个时，会上断成的一句里有好几个人。
   每句按 1.5 秒的小窗算声纹、全场一起分，一句里换了人就从换人的地方切成两句，各归各的；字不重认，
   按每个字说出的时间分给前后两句。30 分钟的会要半分钟左右。拿不准时宁可多分出一位：给多出来的那位起另一位的名字就并回去了。
-- 接着把同一个人接连说的碎句拼起来（最长约 15 秒）用同一个识别模型**重听**一遍：会上一停顿就切，句首句尾的字常被削掉，
-  拼长了认得准得多（「回家」→「回价」、「请家」→「询价」）。重认出来的字比会上少很多的（听不清的地方）就不用，
-  保留会上的。一口气说满 20 秒被硬切的话也拼回去，在停顿最轻的地方重新切开再认，切口处的字就不会坏。
-  要一两分钟，在后台做完再整理纪要；没留录音就跳过。
-  设置里打开「散会后交给阿里云重听」并填了百炼密钥时，改成把录音切成不到 3 分钟的几块交给云端大模型听写
-  （qwen3-asr-flash）整段认：它听得到断句漏掉的抢话，三人抢话的公开录音错字率 31.6%→17.6%。认出的字按和会上逐句结果的
-  对齐分回每一句，说话人和时刻不变。录音会上传到阿里云；「不给智能体看」的会不传；没认成就照旧用本机重听。
+- **会后重听**需要保留录音。默认把同一个人的相邻短句拼成最长约 15 秒的片段，交给本机 SenseVoice 再认一次，减少句首、句尾漏字。重听结果太短时保留会中原文。也可以[配置通义千问](#配置通义千问)，让它按更长的录音片段重听。两种方式都在整理纪要之前完成。
 - 纪要里的结论、待办、没定的事每条后面带出处时刻（`（10:02:30）`），在阅读页点它跳到那段对话；
   记录里没有的时刻会被去掉，不会留下编出来的出处。
 - **录音**另存在 `workspace/audio/<会议编号>/`，和记录同名：原始声音每 60 秒一块（`mic-0000.wav` …，16k 单声道），
@@ -343,8 +381,8 @@ uv run python -m avatar.connect
 | GET | `/api/glossary` | 常用词表：`text` 是原文（一行一个词，后面可以跟「：说明」，`#` 开头是注释），`count` 是里面有几个词 |
 | PUT | `/api/glossary` `{text}` | 把整张词表换成这段文字。成了之后事件流里有 `glossary` 事件（带新的 `text`、`count`） |
 | POST | `/api/glossary/import` `{text, name?}` | 把一份名单并进词表，只追加还没有的词，回的 `added` 是新加了几个。`name` 是文件名，按后缀认格式：`.csv` / `.tsv` 表格、`.yaml` 公司本体，其余（或不写）当一行一个。读不懂回 400 和原因 |
-| GET | `/api/cloud-asr` | 散会后交给阿里云重听：`has_key` 填没填百炼的密钥（密钥本身读不回来），`error` 上一回为什么没认成（空的就是没出错） |
-| PUT | `/api/cloud-asr/key` `{key}` | 存百炼的密钥（只存在本机 `workspace/dashscope_key.txt`，也可以用环境变量 `DASHSCOPE_API_KEY`），空的就是删掉；格式不对回 400 |
+| GET | `/api/cloud-asr` | 返回 `has_key`、来源 `source`（`file`、`env` 或空字符串）和最近重听错误 `error`。不返回密钥 |
+| PUT | `/api/cloud-asr/key` `{key}` | 保存或替换本机密钥，空字符串表示删除。返回配置状态并推送 `cloud_asr` 事件。格式错误返回 400 或 422，环境变量生效时返回 409 |
 | GET | `/api/claude-login` | 本机 claude 的登录：`has_token` 填没填长期令牌（令牌本身读不回来），`ok` 现在能不能用（Codex 模式下为 `null`，全量状态里的 `login_ok` 对应当前大脑） |
 | PUT | `/api/claude-login/token` `{token}` | 存 `claude setup-token` 给的一年有效的令牌（只存在本机 `workspace/claude_token.txt`，也可以用环境变量 `CLAUDE_CODE_OAUTH_TOKEN`），存完马上拿它问 claude 一句试试，要几秒；用不了回 400 且不留。之后起的 claude 进程都带上它，正在开会的大脑下一轮换上。空的就是删掉，回到钥匙串里的登录 |
 | POST | `/mcp` | HTTP 方式的 MCP（一问一答，回 JSON），工具和登记给 Claude Code 的那套一样：`list_meetings`、`read_meeting`、`read_since`、`search_meetings`，都是只读的 |
@@ -372,7 +410,7 @@ uv run python -m avatar.connect
 | 纪要里每条后面的时刻 `button.cite[data-clock]` | 只是跳到那段对话，不改状态 |
 | `#glossary-text` 常用词（离开输入框就存；`#glossary-count` 是词数） | `GET /api/glossary`、`PUT /api/glossary` |
 | `#btn-glossary-import` 导入文件（选文件的是 `#glossary-file`） | `POST /api/glossary/import`，一个文件一次 |
-| `#set-cloud-key` 百炼密钥（打开 `#set-cloud-rehear` 才出现，离开输入框就存；`#cloud-error` 是没认成的原因） | `PUT /api/cloud-asr/key`、`GET /api/cloud-asr` |
+| `#set-cloud-key` 百炼 API Key、`#btn-cloud-save` 保存、`#btn-cloud-remove` 确认删除、`#cloud-key-status` 配置状态、`#cloud-error` 错误提示 | `PUT /api/cloud-asr/key`、`GET /api/cloud-asr` |
 | `#set-claude-token` Claude 长期令牌（离开输入框就存；`#claude-login-error` 是登录过期或令牌用不了的原因）；主窗口登录过期的提示里 `#btn-fix-login` 打开这里 | `PUT /api/claude-login/token`、`GET /api/claude-login` |
 | `#agent-claude`、`#agent-codex` 开关（`aria-checked` 是接没接上） | `PUT /api/agents/{id}` |
 | `#btn-copy-agent-guide` 复制一段话发给它 | `GET /api/agents` 的 `guide` |
@@ -391,14 +429,14 @@ uv run python -m avatar.connect
 | `name`、`owner` | 它的名字、你的名字 | `set-name`、`set-owner` |
 | `role` | `companion` 陪我开会 / `delegate` 替我开会 | `set-role-companion`、`set-role-delegate` |
 | `open_book` | 替我开会时能不能谈这场会之外的事，默认 `false` | `set-open-book` |
-| `engagement` | `quiet` 少说 / `normal` 适中 / `active` 多说 | `engagement-quiet` 等，在设置窗口最上面 |
+| `engagement` | `quiet` 少说 / `normal` 适中 / `active` 多说 | `engagement-quiet` 等 |
 | `scene` | `room` 当面开会 / `call` 我在开线上会（麦克风是你，这台电脑放出的声音是线上的人）/ `online` 它单独入会（靠虚拟声卡） | `set-scene-room`、`set-scene-call`、`set-scene-online` |
 | `project_dir`、`projects_root` | 这场会聊的项目、所有项目所在的目录 | `set-project`、`set-projects-root` |
 | `topic` | 会议背景 | `set-topic` |
 | `voice`、`speed` | 嗓音、语速 | `set-voice`、`set-speed` |
 | `keep_audio` | 录音留多久：`two_hours` 散会后留 2 小时（默认）/ `always` 一直留着 / `until_polished` 整理稿写好就删 / `never` 不留（取值也在 `/api/state` 的 `keep_audio_options` 里） | `set-keep-audio` |
 | `announce` | 开会时先说一句「这场会我会记录下来」，替我开会时说清是谁的 AI，默认 `true` | `set-announce` |
-| `cloud_rehear` | 散会后把录音交给阿里云百炼的 qwen3-asr-flash 整段重认（比本机重听准得多，三人抢话的公开录音错字率 31.6%→17.6%），默认 `false`。录音会上传到阿里云；「不给智能体看」的会不上传；常用词表一起交给它当背景。没填密钥或没认成时照旧用本机重听 | `set-cloud-rehear` |
+| `cloud_rehear` | [会后用通义千问重听](#配置通义千问)，默认 `false`。开启后上传非私密会议的录音片段和常用词 | `set-cloud-rehear` |
 
 `/api/state` 里的 `projects` 是它认出来的项目，`minuting` 是正在重听或整理纪要的会议，`polishing` 是正在写整理稿的会议编号列表（同名事件更新）。
 `stage_online` 是有没有窗口接通了声音，`mic_online` 是那个窗口的麦克风声音有没有真的送到后台：
@@ -442,6 +480,7 @@ uv run python -m avatar.connect
 | `tools/hunyuan_prepare.py`、`tools/figure_hunyuan.py` | Blender 脚本：给混元生成的形象减面整理、绑骨补眼睛、做每种状态的动作，导出 `figure.glb`（`tools/weights_color.py` 按骨骼上色查权重） |
 | `tools/figure.py` | Blender 脚本：之前那版形象（Codex 设计的）绑骨做动作，导出 `cute-butcher.glb` |
 | `tools/glossary_import.py` | 命令行导入常用词：一份名单或一个公司本体仓库（后台没开着时用） |
+| `tools/vendor_bench.py` | 从 AliMeeting 选取相同录音，比较不同产品的字错率和说话人归属 |
 | `tools/meeting_bench.py` | 会议评测台：拿公开会议录音走整条流程，纪要和「理想纪要」对照人工转写逐条评判 |
 | `avatar/web/api.js`、`audio.js` | 接口与状态、收音与播放（两个窗口共用） |
 | `avatar/demo.py` | 演示后台：不需要模型、网络和 Claude，数据放临时目录 |
@@ -530,7 +569,7 @@ uv run python tools/meeting_bench.py report ~/.cache/avatar-eval/data/Eval_Ali  
 每场会出两份纪要：我们整条流程出的，和拿人工转写用同一份提示词出的「理想纪要」；再让 Claude 对照人工转写
 列出要点、逐条判两份纪要的对错（不告诉它哪份是哪份）。另外算识别错字率和认人准不准。结果在 `data/runs/<会议>/`。
 
-## 实测数据（M1 / 16GB）
+## 响应速度（M1 / 16GB）
 
 - 问完到它出声：2 到 3 秒（等对方确实说完 0.5 秒，大脑 1 到 1.5 秒，合成 0.3 秒）
 - 有人插话到它停下：约 0.65 秒
@@ -542,7 +581,7 @@ uv run python tools/meeting_bench.py report ~/.cache/avatar-eval/data/Eval_Ali  
 - 几个人同时说话时识别会变差。
 - 离麦克风远、声音小、外放转录的声音，识别出来的字本身就是错的，后面几层整理救不回来（整理稿不猜）。
   专有名词（项目名、人名、英文术语）靠会后的纪要和整理稿改：有常用词表就对着词表改，没有就只能结合会议背景猜。
-  识别模型本身不支持热词，所以开会时的字幕和逐句对话里还是原样；被认成拼写差得远的英文词（Kestrel 认成 Castle）也对不上。
+  本机实时识别不使用热词，云端重听可以参考常用词，但不能保证识别正确；被认成拼写差得远的英文词（Kestrel 认成 Castle）也对不上。
 - 一两秒的短句分不清是谁说的，会算到上一位说话人头上。
 - 网络断断续续时它会说「网络有点卡」，连上后再把问题答了；完全断网时只有字幕和会议记录能用。
 - 本机 `claude` 命令行版本较旧时，干活只能用它的默认模型；`claude update` 之后可以在设置里换。
