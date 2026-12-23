@@ -31,23 +31,15 @@ def _config_file() -> Path:
     return Path(home or Path.home()) / ".claude.json"
 
 
-_seen: tuple[Path, float, str] | None = None
-
-
 def login_email(path: Path | None = None) -> str:
     """本机 claude 登录账号的邮箱；没登录、读不到就是空。要读盘，只在线程里调。"""
-    global _seen
+    # 只在启动大脑或任务时读。账号切换可能保留相同的修改时间和文件大小，不能据此复用邮箱。
     path = path or _config_file()
     try:
-        stamp = path.stat().st_mtime
-        if _seen and _seen[:2] == (path, stamp):
-            return _seen[2]
         account = json.loads(path.read_text(encoding="utf-8")).get("oauthAccount") or {}
+        return str(account.get("emailAddress") or "").strip()
     except (OSError, ValueError, AttributeError):
         return ""
-    email = str(account.get("emailAddress") or "").strip()
-    _seen = (path, stamp, email)
-    return email
 
 
 def _char(c: str) -> str:

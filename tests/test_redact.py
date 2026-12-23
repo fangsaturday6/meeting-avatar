@@ -151,3 +151,14 @@ async def test_worker_results_and_progress_are_filtered_before_they_reach_the_sc
     assert result.ok and not stalled
     assert result.text == f"查到了：登录账号是 {PLACEHOLDER}，对应的仓库有三个。"
     assert progress and not any(spills(p, EMAIL) for p in progress)
+
+
+def test_login_change_with_same_timestamp_and_size(tmp_path):
+    """Windows 连续保存账号配置时，两次修改时间可能相同。"""
+    import os
+
+    path = tmp_path / ".claude.json"
+    for email in ("old@example.org", "new@example.org"):
+        path.write_text(json.dumps({"oauthAccount": {"emailAddress": email}}), encoding="utf-8")
+        os.utime(path, (1700000000, 1700000000))
+        assert login_email(path) == email

@@ -33,8 +33,11 @@ jobs:
           uv pip sync --require-hashes --default-index https://pypi.org/simple requirements.txt
           .\.venv\Scripts\python.exe -c "import sherpa_onnx"
       - name: Test backend, demo and MCP
+        id: backend
         run: .\.venv\Scripts\python.exe -m pytest -q
       - name: Test desktop and build local application
+        id: desktop
+        if: ${{ !cancelled() && steps.backend.outcome != 'skipped' }}
         working-directory: app
         run: |
           npm ci --registry=https://registry.npmjs.org
@@ -43,6 +46,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run pack
       - name: Launch packaged app and verify backend lifecycle
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           $env:AVATAR_SHOT = Join-Path $env:RUNNER_TEMP 'avatar.png'
