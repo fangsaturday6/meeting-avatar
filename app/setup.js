@@ -1,48 +1,66 @@
-// npm install 之后自动运行：把 Electron 的可执行程序放到位。
-// Electron 自带的下载脚本不走代理，在这台机器上下不动。这里改成：先找本机缓存，没有再用 curl（走代理）
-// 从国内镜像下载；两种来源都用 Electron 包里自带的官方校验值核对过才解包。
+// npm ci/install 后安装 Electron。两种来源（缓存、网络）都要先核对官方校验值。
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DIR = path.join(__dirname, 'node_modules/electron');
-const { version } = require(path.join(DIR, 'package.json'));
-const FILE = `electron-v${version}-${process.platform}-${process.arch}.zip`;
-const WANT = require(path.join(DIR, 'checksums.json'))[FILE];
-const PATH_TXT = { darwin: 'Electron.app/Contents/MacOS/Electron', linux: 'electron', win32: 'electron.exe' }[process.platform];
-const CACHE = path.join(os.homedir(), process.platform === 'darwin' ? 'Library/Caches/electron' : '.cache/electron');
-
-const installed = () => {
-  try { return fs.readFileSync(path.join(DIR, 'dist/version'), 'utf8').replace(/^v/, '') === version && fs.existsSync(path.join(DIR, 'path.txt')); } catch { return false; }
-};
+const EXECUTABLE = { darwin: 'Electron.app/Contents/MacOS/Electron', linux: 'electron', win32: 'electron.exe' };
 const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-function findCached() {
-  if (!fs.existsSync(CACHE)) return '';
-  const hits = [path.join(CACHE, FILE), ...fs.readdirSync(CACHE).map((d) => path.join(CACHE, d, FILE))];
-  return hits.find((f) => fs.existsSync(f) && sha256(f) === WANT) || '';
+function installed(dir, version, exe) {
+  const dist = path.join(dir, 'dist');
+  try {
+    return fs.readFileSync(path.join(dist, 'version'), 'utf8').trim().replace(/^v/, '') === version &&
+      fs.existsSync(path.join(dist, exe)) && fs.readFileSync(path.join(dir, 'path.txt'), 'utf8').trim() === exe;
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return false;
+  }
 }
 
-function download() {
-  const to = path.join(CACHE, FILE);
-  fs.mkdirSync(CACHE, { recursive: true });
-  console.log(`正在下载 ${FILE}（约 120MB）…`);
+function findCached(cache, file, want) {
+  if (!fs.existsSync(cache)) return '';
+  const hits = [path.join(cache, file), ...fs.readdirSync(cache).map((d) => path.join(cache, d, file))];
+  return hits.find((f) => fs.existsSync(f) && sha256(f) === want) || '';
+}
+
+function download(cache, file, want, version) {
+  const to = path.join(cache, file);
+  fs.mkdirSync(cache, { recursive: true });
+  console.log(`正在下载 ${file}…`);
+  const prefix = process.env.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/';
+  const url = new URL(`${prefix}${version}/${file}`);
+  if (url.protocol !== 'https:') throw new Error('请使用 HTTPS 下载 Electron');
   execFileSync('curl', ['-fL', '--retry', '8', '--retry-all-errors', '--retry-delay', '3', '-C', '-', '-o', to,
-    `https://npmmirror.com/mirrors/electron/${version}/${FILE}`], { stdio: 'inherit' });
-  if (sha256(to) !== WANT) { fs.rmSync(to); throw new Error('下载的 Electron 校验值不对，已删除，请重试'); }
+    url.href], { stdio: 'inherit' });
+  if (sha256(to) !== want) { fs.rmSync(to); throw new Error('下载的 Electron 校验值不对，已删除，请重试'); }
   return to;
 }
 
-if (!WANT) throw new Error(`Electron 没有提供这个平台的程序：${FILE}`);
-if (!installed()) {
-  const zip = findCached() || download();
-  const dist = path.join(DIR, 'dist');
+function extract(zip, dist, platform, run = execFileSync) {
+  if (platform === 'darwin') run('ditto', ['-x', '-k', zip, dist]);
+  else if (platform === 'win32') run('tar.exe', ['-xf', zip, '-C', dist]);
+  else run('unzip', ['-q', zip, '-d', dist]);
+}
+
+function install(dir, cache, platform, arch, unpack = extract) {
+  const { version } = require(path.join(dir, 'package.json'));
+  const file = `electron-v${version}-${platform}-${arch}.zip`;
+  const want = require(path.join(dir, 'checksums.json'))[file];
+  if (!want || !EXECUTABLE[platform]) throw new Error(`Electron 没有提供这个平台的程序：${file}`);
+  if (installed(dir, version, EXECUTABLE[platform])) return;
+  const zip = findCached(cache, file, want) || download(cache, file, want, version);
+  const dist = path.join(dir, 'dist');
   fs.rmSync(dist, { recursive: true, force: true });
   fs.mkdirSync(dist);
-  if (process.platform === 'darwin') execFileSync('ditto', ['-x', '-k', zip, dist]);
-  else execFileSync('unzip', ['-q', zip, '-d', dist]);
-  fs.writeFileSync(path.join(DIR, 'path.txt'), PATH_TXT);
+  unpack(zip, dist, platform);
+  fs.writeFileSync(path.join(dir, 'path.txt'), EXECUTABLE[platform]);
   console.log(`Electron ${version} 装好了`);
 }
+
+if (require.main === module) {
+  const cache = path.join(os.homedir(), process.platform === 'darwin' ? 'Library/Caches/electron' : '.cache/electron');
+  install(path.join(__dirname, 'node_modules/electron'), cache, process.platform, process.arch);
+}
+module.exports = { extract, install };

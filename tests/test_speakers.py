@@ -110,3 +110,16 @@ def test_short_unknown_voices_never_fall_back_to_someone_known_by_name():
     book2 = SpeakerBook()
     me2 = book2.by_name("老方")
     assert book2.assign(None) != me2
+
+
+def test_long_segment_needs_to_be_more_alike_to_join_someone():
+    """长句的声纹可靠：15 秒以上的一句和谁都不到 0.55，就是新来的人（2026-11-20 那场，
+    第三位女生的第一句 21 秒、和前两位混出来的声纹 0.53，被并了进去）。短一些的句子仍按 0.5。"""
+    a = np.zeros(8); a[0] = 1
+    b = np.zeros(8); b[0], b[1] = 0.53, 0.848           # 与 a 的相似度 0.53：在 0.5 和 0.55 之间
+    book = SpeakerBook()
+    first = book.assign(a, seconds=20)
+    assert book.assign(b, seconds=20) != first
+    book2 = SpeakerBook()
+    first = book2.assign(a, seconds=20)
+    assert book2.assign(b, seconds=10) == first

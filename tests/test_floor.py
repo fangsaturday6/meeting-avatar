@@ -498,6 +498,25 @@ async def test_brain_that_never_answers_is_retried_then_it_admits_it_is_offline(
     await floor.stop()
 
 
+async def test_expired_login_is_told_as_login_not_network_and_not_retried():
+    m, brain, mouth, player, floor = await make(["好的。"])
+
+    async def expired(prompt):
+        brain.prompts.append(prompt)
+        raise RuntimeError("大脑这一轮没有成功：Failed to authenticate: OAuth session expired and could not be refreshed")
+    brain.ask = expired
+    await floor.on_utterance("小克先做什么", speaker_name="张三")
+    await settle(lambda: player.played and m.status == "listening")
+    assert not m.brain_ok and not m.login_ok
+    assert len(brain.prompts) == 1                       # 登录过期再试也一样：不自动重试
+    assert "".join(player.texts) == floor.login_line     # 说的是登录过期，不是「网络断了」
+    await floor.on_utterance("小克你在吗", speaker_name="张三")
+    await settle(lambda: len(brain.prompts) == 2 and m.status == "listening")
+    await asyncio.sleep(0.1)
+    assert "".join(player.texts) == floor.login_line     # 一分钟内不重复说
+    await floor.stop()
+
+
 async def test_question_asked_while_offline_is_answered_once_the_brain_is_back():
     m, brain, mouth, player, floor = await make(["永远等不到", "先做登录。"])
     brain.delays = [5, 0]                                   # 第一轮网络断着，第二轮恢复了

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import json
 import logging
 import re
@@ -14,13 +15,18 @@ from pathlib import Path
 
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.requests import HTTPConnection
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi import WebSocketException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 import numpy as np
 from pydantic import BaseModel, Field
 
-from . import connect, glossary, knowledge, mcp_server, models, rehear, turns
+from . import claude_login, cloud_ears, connect, glossary, knowledge, mcp_server, models, rehear, resplit, turns
 from .archive import NO_CONTENT, Archive, checked_citations, dialogue_of, gist_of, split_minutes
 from .audio_in import AudioIn
 from .config import DESIGN_DIR, ENGAGEMENTS, KEEP_AUDIO, KEEP_HOURS, ROLES, SCENES, VOICES, Settings
@@ -42,6 +48,7 @@ MIC_SILENT_AFTER = 3.0    # 形象页连着、麦克风的声音却这么多秒�
 WEB = Path(__file__).parent / "web"
 FIGURES = WEB / "models"  # 3D 形象文件：<名字>.glb，另可带 <名字>.<状态>.glb 作为那种状态的动作
 POSES = ("off", "starting", "listening", "thinking", "waiting", "speaking")
+APP_ID = "meeting-avatar"   # 桌面应用靠它认出端口上是自家后台（app/backend.js）
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
@@ -53,7 +60,18 @@ def from_another_site(origin: str | None) -> bool:
     """
     if origin is None:
         return False
-    return (urlsplit(origin).hostname or "") not in LOCAL_HOSTS
+    try:
+        parsed = urlsplit(origin)
+        return parsed.scheme not in ("http", "https") or parsed.hostname not in LOCAL_HOSTS
+    except ValueError:
+        return True
+
+
+async def local_only(conn: HTTPConnection) -> None:
+    if from_another_site(conn.headers.get("origin")):
+        if conn.scope["type"] == "websocket":
+            raise WebSocketException(code=1008)
+        raise HTTPException(403, "会议记录只给这台电脑上的程序读")
 
 
 def list_figures(folder: Path) -> list[dict]:
@@ -79,6 +97,17 @@ class FreshStatic(StaticFiles):
     def file_response(self, *args, **kwargs):
         resp = super().file_response(*args, **kwargs)
         resp.headers.update(FRESH)
+        return resp
+
+
+class DesignStatic(FreshStatic):
+    """设计稿即使单独打开也不能以会议页面的身份访问接口。"""
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Content-Security-Policy"] = (
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+            "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'")
         return resp
 
 
@@ -124,11 +153,12 @@ class Hub:
         self.player = StagePlayer()
         self.mouth = mouth or Mouth(self.settings)
         self.brain = brain or FastBrain(self.settings, recap=self._recap, briefing=self.briefing)
-        self.worker = worker or SlowBrain(self.settings)
+        self.worker = worker or SlowBrain(self.settings, current_id=lambda: self.meeting.record_id)
         self.floor = Floor(self.meeting, self.brain, self.mouth, self.player, self.worker)
         self.player.floor = self.floor
         self.meeting.on_settings = self._settings_changed
         self.minuting: dict[str, asyncio.Task] = {}     # 正在整理纪要的会议
+        self.redoing: set[str] = set()                  # 正在重听、重新分人的会议（之后接着整理纪要）
         self.polishing: dict[str, asyncio.Task] = {}    # 纪要已经有了、整理稿还在写的会议
         self._bg: set[asyncio.Task] = set()
         self._projects: list[knowledge.Project] = []    # 它认识的项目（扫盘要一两秒，只在后台线程里刷新）
@@ -145,6 +175,7 @@ class Hub:
         self.audio = AudioIn(self.meeting, self.ears, self.audio_store)    # 形象页送来的声音都从这里进
         self.system_audio = AudioIn(self.meeting, self.system_ears, self.audio_store, channel="system")
         self.ready = {"ears": False, "speakers": False, "local_voice": False}
+        self.cloud_error = ""                           # 上一回云端重听为什么没认成（给人看的话）
 
     def _speech(self, channel: str, on: bool, ago: float = 0.0) -> None:
         """两路声音合成一个「有没有人在说话」交给接话逻辑：哪一路有人说就算有，两路都停了才算停。"""
@@ -235,22 +266,23 @@ class Hub:
                     out[r["line_id"]] = (ch, r)
         return out
 
-    async def _channel_of(self, mid: str) -> dict[int, str]:
+    async def _channel_of(self, mid: str, m: Meeting) -> dict[int, str]:
         """会议记录里每句听来的话来自哪一路声音。散会后切开的句子不在识别记录里，按起点落在哪一句里认。"""
         rows = await self._heard_rows(mid)
         out = {lid: ch for lid, (ch, _r) in rows.items()}
         spans = [(r["at"], r["at"] + (r.get("seconds") or 0.0), ch) for ch, r in rows.values() if r.get("at") is not None]
-        for line in self.meeting.lines:
+        for line in m.lines:
             if line.id not in out and line.who == "human" and line.at is not None:
                 ch = next((c for a, b, c in spans if a - 0.05 <= line.at < b), None)
                 if ch:
                     out[line.id] = ch
         return out
 
-    async def split_turns(self) -> int:
+    async def split_turns(self, m: Meeting | None = None) -> int:
         """散会后按声纹找换人的地方（turns.py）：一句里混着几个人的切开，全场再分一次是谁说的。返回动了几句。
         30 分钟的会要算一千多个小窗的声纹，半分钟左右；和重听一样在后台、和会上共用识别线程排队。"""
-        m, mid = self.meeting, self.meeting.record_id
+        m = m or self.meeting
+        mid = m.record_id
         if not mid or m.active or not self.ready["ears"] or not self.ears.has_speaker_model:
             return 0
         rows = await self._heard_rows(mid)
@@ -277,7 +309,11 @@ class Hub:
                 items.append(turns.Turn(line.id, line.seconds, wins, emb, line.speaker_id,
                                         fixed=line.pinned or bool(sp and sp.locked) or bool(row.get("known"))))
                 where[line.id] = (line, ch)
-            changes, plan = await asyncio.to_thread(turns.plan, items)
+            people = m.people
+            if people and (known := {i for i, (_ch, r) in rows.items() if r.get("known")}):
+                items = [t for t in items if t.line_id not in known]      # 麦克风那一路就是主人：只在其余的人里分
+                people = max(1, people - 1)
+            changes, plan = await asyncio.to_thread(functools.partial(turns.plan, items, people=people))
             splits = {}
             for line_id, parts in plan.items():
                 line, ch = where[line_id]
@@ -304,13 +340,14 @@ class Hub:
             await asyncio.to_thread(m.save)
         return n
 
-    async def rehear(self) -> int:
+    async def rehear(self, m: Meeting | None = None) -> int:
         """散会后重听一遍（rehear.py）：同一个人接连说的碎句拼起来再认，比会上准。返回换了几段。
         要一两分钟，在后台跑；识别和会上共用一个线程排队，下一场会开起来也不会抢。"""
-        m, mid = self.meeting, self.meeting.record_id
+        m = m or self.meeting
+        mid = m.record_id
         if not mid or m.active or not self.ready["ears"]:
             return 0
-        channel_of = await self._channel_of(mid)
+        channel_of = await self._channel_of(mid, m)
         merged = []
         loop = asyncio.get_running_loop()
         lead = self.ears.lead_in
@@ -345,17 +382,176 @@ class Hub:
             await asyncio.to_thread(m.save)
         return n
 
-    async def after_meeting(self, meeting_id: str) -> None:
-        """散会后：先按声纹找换人的地方切开，再重听（切开了，同一个人接连说的才拼得对），最后整理纪要。"""
+    async def cloud_rehear(self, m: Meeting | None = None) -> int | None:
+        """散会后用云端大模型听写整段重认（cloud_ears.py），比本机重听准得多。返回换了几句；
+        没开、没密钥、「不给智能体看」、一块都没认成时返回 None（调用方改走本机重听）。
+        认成的块，碎句照本机重听的规矩拼起来（rehear.pieces）；没认成的块留会上的。"""
+        m = m or self.meeting
+        mid = m.record_id
+        if not mid or m.active or not self.settings.cloud_rehear or m.private:
+            return None
+
+        async def allowed() -> bool:
+            # 历史会议重新分人时用的是临时副本。每次发出录音前再读一次私密标记。
+            if m is not self.meeting:
+                meta = await asyncio.to_thread(self.archive.meta, mid)
+                if not meta or meta["private"]:
+                    return False
+            return (self.settings.cloud_rehear and m.record_id == mid and not m.active and not m.private
+                    and not (self.meeting.record_id == mid and self.meeting.private))
+
+        api_key = await asyncio.to_thread(cloud_ears.key)
+        if not api_key:
+            self._cloud_failed("还没填百炼的密钥")
+            return None
+        channel_of = await self._channel_of(mid, m)
         try:
-            await self.split_turns()
+            words = await asyncio.to_thread(glossary.load)
+        except OSError:
+            words = {}
+        context = cloud_ears.context_of(words)
+        lead = self.ears.lead_in
+        new_text: dict[int, str] = {}
+        done = failed = 0
+        error = ""
+        async with httpx.AsyncClient(trust_env=False) as client:
+            for b in cloud_ears.blocks(m.lines, channel_of):
+                pcm = await asyncio.to_thread(self.audio_store.clip, mid, max(0.0, b.start - lead), b.end + 0.3, b.channel)
+                if not pcm:
+                    continue
+                if not await allowed():
+                    return None
+                try:
+                    again = await cloud_ears.recognize(client, pcm, context, api_key, allowed=allowed)
+                except cloud_ears.UploadStopped:
+                    return None
+                except cloud_ears.CloudError as e:
+                    failed += 1
+                    error = str(e)
+                    log.warning("云端重听这一块没认成（%.0f~%.0f 秒）：%s", b.start, b.end, e)
+                    if "密钥" in error:
+                        break
+                    continue
+                if not cloud_ears.usable(b.texts, again):
+                    continue
+                parts = await asyncio.to_thread(cloud_ears.spread, b.texts, again)
+                new_text.update({lid: t for lid, t in zip(b.line_ids, parts) if t})
+                done += 1
+        self._cloud_failed(error if failed and not done else "")
+        if m.record_id != mid or m.active:
+            return None
+        if not done:
+            return None
+        lines = {l.id: l for l in m.lines}
+        merged, joined = [], set()
+        for p in rehear.pieces(m.lines, channel_of, cut=self.ears.max_speech - 0.1):
+            if all(i in new_text for i in p.line_ids):
+                merged.append((p.line_ids, "".join(new_text[i] for i in p.line_ids), p.end - p.start))
+                joined.update(p.line_ids)
+        merged += [([i], t, lines[i].seconds or 0.0) for i, t in new_text.items() if i not in joined and i in lines]
+        n = m.rejoin_lines(merged)
+        log.info("云端重听：%d 块认成、%d 块没认成，换了 %d 句", done, failed, len(new_text))
+        await asyncio.to_thread(m.save)
+        return n
+
+    def _cloud_failed(self, error: str) -> None:
+        """记下云端重听为什么没认成（空的就是好了），开着的设置窗口跟着变。"""
+        if error != self.cloud_error:
+            self.cloud_error = error
+            self.meeting.emit("cloud_asr", **self.cloud_state())
+
+    async def _hear_again(self, m: Meeting) -> None:
+        """先按声纹找换人的地方切开，再重听（切开了，同一个人接连说的才拼得对）。"""
+        try:
+            await self.split_turns(m)
         except Exception:  # noqa: BLE001
             log.exception("散会后找换人的地方出错")
+        await self._hear_again_text(m)
+
+    async def _hear_again_text(self, m: Meeting) -> None:
+        """重听一遍换掉文字，不动是谁说的。开了云端重听就先用云端的；没开或没认成，用本机的。"""
+        cloud = None
         try:
-            await self.rehear()
+            cloud = await self.cloud_rehear(m)
         except Exception:  # noqa: BLE001
-            log.exception("散会后重听出错")
+            log.exception("云端重听出错，改用本机重听")
+        if cloud is None:
+            try:
+                await self.rehear(m)
+            except Exception:  # noqa: BLE001
+                log.exception("散会后重听出错")
+
+    async def after_meeting(self, meeting_id: str) -> None:
+        """散会后：重新分人、重听，最后整理纪要。"""
+        self.redoing.add(meeting_id)
+        try:
+            await self._hear_again(self.meeting)
+        finally:
+            self.redoing.discard(meeting_id)
         self.make_minutes(meeting_id)
+
+    def set_people(self, meeting_id: str, people: int) -> None:
+        """主人说了这场有几个人：正在开的记下来，散会后照着分；开完的拿录音重新分，再重写纪要和整理稿。
+        做不了时抛 LookupError（没有这场会）或 ValueError（给人看的原因）。"""
+        m = self.meeting
+        if m.active and m.record_id == meeting_id:
+            m.people = people
+            m._save_soon()
+            return
+        if self.archive.meta(meeting_id) is None:
+            raise LookupError(meeting_id)
+        if m.active:
+            raise ValueError("正在开会，散会后再重新分")
+        if meeting_id in self.redoing or meeting_id in self.minuting:
+            raise ValueError("这场会正在整理，等它写完再分")
+        if not self.ready["ears"] or not self.ears.has_speaker_model:
+            raise ValueError("认人的模型还没准备好，过一会儿再试")
+        if not self.audio_store.has_audio(meeting_id):
+            raise ValueError("这场会的录音没有留下来，没法重新分")
+        self.redoing.add(meeting_id)
+        m.emit("minutes", id=meeting_id, state="running")
+        self._spawn(self._resplit(meeting_id, people))
+
+    async def _resplit(self, meeting_id: str, people: int) -> None:
+        done = False
+        try:
+            if meeting_id == self.meeting.record_id:
+                self.meeting.save()
+            self._cancel_polish(meeting_id)
+            text = await asyncio.to_thread(self.archive.read, meeting_id) or ""
+            wall = {}
+            for ch, name in (("mic", "timeline"), ("system", "system-timeline")):
+                for r in await asyncio.to_thread(self.audio_store.rows, meeting_id, name):
+                    if r.get("event") == "start" and r.get("wall"):
+                        wall.setdefault(ch, float(r["wall"]))
+            rows = list((await self._heard_rows(meeting_id)).values())
+            m = await asyncio.to_thread(resplit.rebuild, text, rows, wall)
+            if m is None:
+                log.warning("重新分人：这场会的逐句识别结果对不上，没动：%s", meeting_id)
+                return
+            m.people = people
+            if not await self.split_turns(m):
+                log.warning("重新分人：没分出来，记录没动：%s", meeting_id)
+                return
+            m.speakers.speakers = {k: v for k, v in m.speakers.speakers.items()
+                                   if any(l.speaker_id == k for l in m.lines)}
+            await self._hear_again_text(m)
+            # 等的时候主人可能改过「不给智能体看」：以文件里现在的为准
+            text = await asyncio.to_thread(self.archive.read, meeting_id) or text
+            await asyncio.to_thread(self.archive.replace, meeting_id, resplit.written_back(text, m))
+            if self.meeting.record_id == meeting_id and not self.meeting.active:
+                self.meeting.adopt(m)
+            log.info("重新分人：说是 %d 个人，分出 %d 位", people, len(m.speakers.speakers))
+            self.meeting.emit("meetings", meetings=self.archive.recent())
+            done = True
+        except Exception:  # noqa: BLE001
+            log.exception("重新分人出错，记录没动")
+        finally:
+            self.redoing.discard(meeting_id)
+            if not done:
+                self.meeting.emit("minutes", id=meeting_id, state="resplit_failed")
+        if done:
+            self.make_minutes(meeting_id)
 
     def end_meeting_audio(self) -> None:
         """会开完了：两路录音收尾。"""
@@ -392,7 +588,7 @@ class Hub:
     # ---------- 它对你的了解 ----------
     def refresh_projects(self) -> list[knowledge.Project]:
         """重新认一遍项目。要读盘，只能在线程里调，别在事件循环里调（会卡住正在开的会）。"""
-        self._projects = knowledge.everything(self.settings)
+        self._projects = [] if self.settings.brain_provider == "codex" else knowledge.everything(self.settings)
         return self._projects
 
     async def _refresh_projects(self) -> None:
@@ -408,6 +604,10 @@ class Hub:
         week = "一二三四五六日"[time.localtime().tm_wday]
         parts = [f"【现在】{time.strftime('%Y年%m月%d日 %H:%M')}，星期{week}"]
         who = s.owner.strip() or "主人"
+        if s.brain_provider == "codex":
+            if s.project_dir:
+                parts.append("【本次会议的主项目】" + Path(s.project_dir).name)
+            return "\n\n".join(parts)
         projects = self.refresh_projects()        # briefing 是在线程里被调用的，可以读盘
         brief = knowledge.project_brief(s.project_dir) if s.project_dir else ""
         if brief:
@@ -448,9 +648,12 @@ class Hub:
     def _settings_changed(self, changed: list[str], source: str) -> None:
         if self.save_settings:
             self.settings.save()
+        if "brain_provider" in changed:
+            self.meeting.set_flag("login_ok", True)
+            self.meeting.set_flag("brain_ok", True)
         if "voice" in changed and hasattr(self.mouth, "reset_online"):
             self.mouth.reset_online()
-        if {"project_dir", "projects_root"} & set(changed):
+        if {"project_dir", "projects_root", "brain_provider"} & set(changed):
             self._spawn(self._refresh_projects())
         if not self.meeting.active or source == "brain":
             return
@@ -492,12 +695,16 @@ class Hub:
         else:
             self.archive.set_minutes(meeting_id, title, summary, polished)
 
+    def _cancel_polish(self, meeting_id: str) -> None:
+        if stale := self.polishing.pop(meeting_id, None):
+            stale.cancel()
+            self.meeting.emit("polishing", polishing=list(self.polishing))
+
     async def _minutes(self, meeting_id: str, dialogue: str) -> None:
         """先写纪要，写完就算整理好了；再拿纪要的标题和概要当背景写整理稿（书面化的对话），好了再补进同一份记录。
         整理稿要知道这场会在谈什么，才猜得回被认成碎片的行话，所以等纪要，不和它同时开工。"""
         state = "failed"
-        if stale := self.polishing.pop(meeting_id, None):
-            stale.cancel()          # 重新整理：上一次还没写完的整理稿不要了
+        self._cancel_polish(meeting_id)
         polish = getattr(self.worker, "polish", None)
         draft = None
         try:
@@ -512,9 +719,12 @@ class Hub:
                 if polish and summary:     # 没有纪要（整场都是杂音）就不要整理稿了
                     draft = asyncio.create_task(polish(dialogue, gist_of(title, summary)))
                     self.polishing[meeting_id] = asyncio.create_task(self._polished(meeting_id, title, summary, draft))
+                    self.meeting.emit("polishing", polishing=list(self.polishing))
                     draft = None
             else:
                 log.warning("纪要没整理成：%s", res.text[:100])
+                if claude_login.is_login_error(res.text) or "Codex 登录" in res.text:
+                    self.meeting.set_flag("login_ok", False)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
@@ -542,6 +752,7 @@ class Hub:
         finally:
             if self.polishing.get(meeting_id) is asyncio.current_task():
                 del self.polishing[meeting_id]
+                self.meeting.emit("polishing", polishing=list(self.polishing))
 
     async def load(self) -> None:
         """加载本地模型。缺模型不报错，只是少一项能力。"""
@@ -575,9 +786,13 @@ class Hub:
         """
         if not hasattr(self.worker, "summarize"):
             return
+        provider = self.settings.brain_provider
         todo = [r["id"] for r in self.archive.recent(30)
-                if not r["minutes"] and r["lines"] > MINUTES_MIN_LINES and r["id"] != self.meeting.record_id]
+                if r.get("brain_provider", "claude") == provider and not r["minutes"]
+                and r["lines"] > MINUTES_MIN_LINES and r["id"] != self.meeting.record_id]
         for meeting_id in todo[:BACKFILL]:
+            if self.settings.brain_provider != provider:
+                break
             if self.make_minutes(meeting_id) and (task := self.minuting.get(meeting_id)):
                 await asyncio.wait({task})
         self.meeting.emit("ready", ready=self.ready)
@@ -607,11 +822,22 @@ class Hub:
             log.exception("名字没记进常用词表")
 
     def state(self) -> dict:
-        return {**self.meeting.snapshot(), "ready": self.ready, "meetings": self.archive.recent(),
-                "minuting": list(self.minuting), "projects": self.projects_state(),
+        return {"app": APP_ID, **self.meeting.snapshot(), "ready": self.ready, "meetings": self.archive.recent(),
+                "minuting": [*self.minuting, *(self.redoing - set(self.minuting))], "projects": self.projects_state(),
                 "voices": VOICES, "scenes": SCENES, "roles": ROLES, "engagements": ENGAGEMENTS,
-                "keep_audio_options": KEEP_AUDIO,
+                "keep_audio_options": KEEP_AUDIO, "cloud_asr": self.cloud_state(),
+                "claude_login": self.login_state(), "polishing": list(self.polishing),
                 "task_kinds": list(TASK_KINDS)}
+
+    def login_state(self) -> dict:
+        """本机 claude 的登录：填没填长期令牌（令牌本身不出后台）、现在能不能用。"""
+        ok = self.meeting.login_ok if self.settings.brain_provider == "claude" else None
+        return {"has_token": bool(claude_login.token()), "ok": ok}
+
+    def cloud_state(self) -> dict:
+        """云端重听：填没填密钥（密钥本身不出后台）、上一回为什么没认成。"""
+        source = "env" if cloud_ears.env_key() else "file" if cloud_ears.key() else ""
+        return {"has_key": bool(source), "source": source, "error": self.cloud_error}
 
     async def close(self) -> None:
         for t in [*self.minuting.values(), *self.polishing.values(), *self._bg]:
@@ -692,6 +918,18 @@ class MeetingIn(BaseModel):
     private: bool
 
 
+class PeopleIn(BaseModel):
+    people: int = Field(ge=1, le=12)
+
+
+class CloudKeyIn(BaseModel):
+    key: str = Field(max_length=200)          # 阿里云百炼的密钥；空的就是删掉
+
+
+class ClaudeTokenIn(BaseModel):
+    token: str = Field(max_length=400)        # claude setup-token 给的长期令牌；空的就是删掉，回到钥匙串里的登录
+
+
 class LineSpeakerIn(BaseModel):
     speaker_id: int
 
@@ -727,7 +965,16 @@ def create_app(hub: Hub | None = None) -> FastAPI:
         loader.cancel()
         await app.state.hub.close()
 
-    app = FastAPI(title="会议数字人", lifespan=lifespan)
+    app = FastAPI(title="会议数字人", lifespan=lifespan, dependencies=[Depends(local_only)])
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        # 默认的 422 会在 input 里带回原始输入。
+        if request.url.path == "/api/claude-login/token":
+            return JSONResponse({"detail": "令牌格式不对"}, status_code=422)
+        if request.url.path == "/api/cloud-asr/key":
+            return JSONResponse({"detail": "密钥格式不对"}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
 
     def h() -> Hub:
         return app.state.hub
@@ -749,7 +996,7 @@ def create_app(hub: Hub | None = None) -> FastAPI:
         return FileResponse(WEB / "panel.html", headers=FRESH)
 
     DESIGN_DIR.mkdir(parents=True, exist_ok=True)
-    app.mount("/designs", FreshStatic(directory=DESIGN_DIR, html=True), name="designs")
+    app.mount("/designs", DesignStatic(directory=DESIGN_DIR, html=True), name="designs")
     app.mount("/static", FreshStatic(directory=WEB), name="static")
 
     # ---------- 状态 ----------
@@ -777,10 +1024,16 @@ def create_app(hub: Hub | None = None) -> FastAPI:
         await hub.floor.stop()
         hub.end_meeting_audio()
         if was_active:
-            await hub.recheck_speakers()
+            record_id = hub.meeting.record_id
+            hub.redoing.add(record_id)
+            try:
+                await hub.recheck_speakers()
+            finally:
+                hub.redoing.discard(record_id)
         # 说得够多才值得整理纪要；三两句的测试不整理（想要可以手动点）
         if was_active and sum(l.who == "human" for l in hub.meeting.lines) >= MINUTES_MIN_LINES:
             if hub.ready["ears"] and hub.audio_store.has_audio(hub.meeting.record_id):
+                hub.redoing.add(hub.meeting.record_id)
                 hub.meeting.emit("minutes", id=hub.meeting.record_id, state="running")
                 hub._spawn(hub.after_meeting(hub.meeting.record_id))
             else:
@@ -838,6 +1091,21 @@ def create_app(hub: Hub | None = None) -> FastAPI:
             raise HTTPException(404, "没有这场会议的记录")
         return {"id": meeting_id, "state": "running"}
 
+    @app.post("/api/meetings/{meeting_id}/people", status_code=202)
+    async def people(meeting_id: str, body: PeopleIn):
+        """这场会有几个人：按这个人数用录音重新分一次是谁说的，再重写纪要和整理稿。后台进行，
+        进度和纪要一样看 `minutes` 事件。正在开的会先记下，散会后照着分。原来的记录留一份在 meetings/backup/。"""
+        hub = h()
+        if meeting_id == "latest":
+            meeting_id = next((m["id"] for m in hub.archive.recent(1)), "")
+        try:
+            hub.set_people(meeting_id, body.people)
+        except LookupError:
+            raise HTTPException(404, "没有这场会议的记录") from None
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"id": meeting_id, "people": body.people}
+
     # ---------- 接给我的智能体 ----------
     @app.get("/api/agents")
     async def get_agents(request: Request):
@@ -860,6 +1128,51 @@ def create_app(hub: Hub | None = None) -> FastAPI:
         clients = await asyncio.to_thread(hub.agents.clients)
         hub.meeting.emit("agents", clients=clients)
         return {"clients": clients}
+
+    # ---------- 云端重听（阿里云百炼） ----------
+    @app.get("/api/cloud-asr")
+    async def get_cloud_asr():
+        return await asyncio.to_thread(h().cloud_state)
+
+    @app.put("/api/cloud-asr/key")
+    async def put_cloud_key(body: CloudKeyIn):
+        """存百炼的密钥（只存在本机 workspace/dashscope_key.txt，接口和页面都读不回来）。空的就是删掉。"""
+        hub = h()
+        if cloud_ears.env_key():
+            raise HTTPException(409, "正在使用环境变量 DASHSCOPE_API_KEY，请在启动后台的环境中修改")
+        try:
+            await asyncio.to_thread(cloud_ears.save_key, body.key)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, "无法更新百炼密钥，请检查工作目录的写入权限") from e
+        hub.cloud_error = ""
+        state = await asyncio.to_thread(hub.cloud_state)
+        hub.meeting.emit("cloud_asr", **state)
+        return state
+
+    # ---------- 本机 claude 的登录 ----------
+    @app.get("/api/claude-login")
+    async def get_claude_login():
+        return await asyncio.to_thread(h().login_state)
+
+    @app.put("/api/claude-login/token")
+    async def put_claude_token(body: ClaudeTokenIn):
+        """存长期令牌（只存在本机 workspace/claude_token.txt，接口和页面都读不回来），并马上试一次能不能用。
+        用不了就不留；空的就是删掉，回到钥匙串里的登录。大脑下一轮会换上新令牌重起。"""
+        hub = h()
+        try:
+            await asyncio.to_thread(claude_login.save_token, body.token)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if body.token.strip():
+            verdict = await asyncio.to_thread(claude_login.check, hub.meeting.settings.fast_model)
+            if verdict == "login":
+                await asyncio.to_thread(claude_login.save_token, "")
+                raise HTTPException(400, "这个令牌用不了：在终端重新运行 claude setup-token 再贴一次")
+            if verdict == "ok" and hub.settings.brain_provider == "claude":
+                hub.meeting.set_flag("login_ok", True)
+        return await asyncio.to_thread(hub.login_state)
 
     # ---------- 常用词 ----------
     @app.get("/api/glossary")
@@ -888,8 +1201,6 @@ def create_app(hub: Hub | None = None) -> FastAPI:
     @app.post("/mcp", include_in_schema=False)
     async def mcp(request: Request):
         """HTTP 方式的 MCP：和 mcp_server.py 是同一套只读工具，给不方便拉起本地命令的智能体用。"""
-        if from_another_site(request.headers.get("origin")):
-            raise HTTPException(403, "会议记录只给这台电脑上的程序读")
         try:
             msg = await request.json()
         except ValueError:
@@ -971,6 +1282,9 @@ def create_app(hub: Hub | None = None) -> FastAPI:
     @app.patch("/api/settings")
     async def patch_settings(body: dict):
         hub = h()
+        if ("brain_provider" in body and body["brain_provider"] != hub.settings.brain_provider
+                and (hub.meeting.active or hub.minuting or hub.redoing or hub.polishing)):
+            raise HTTPException(409, "请等会议和会后整理结束，再切换会议大脑")
         try:
             changed = hub.meeting.change_settings(body)
         except ValueError as e:
@@ -983,13 +1297,27 @@ def create_app(hub: Hub | None = None) -> FastAPI:
         await ws.accept()
         hub = h()
         q = hub.meeting.subscribe()
-        try:
+
+        async def until_closed() -> None:
+            # 只往外发的连接也要听着对面：窗口关了又一直没有新事件时，光等 q.get() 就永远醒不过来，
+            # 退出应用时后台会一直等这条连接，收不了尾
+            while (await ws.receive())["type"] != "websocket.disconnect":
+                pass
+
+        async def forward() -> None:
             await ws.send_json({"type": "snapshot", "state": hub.state()})
             while True:
                 await ws.send_json(await q.get())
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+
+        jobs = [asyncio.create_task(until_closed()), asyncio.create_task(forward())]
+        try:
+            done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            for job in done:
+                if (err := job.exception()) and not isinstance(err, (WebSocketDisconnect, RuntimeError)):
+                    raise err
         finally:
+            for job in jobs:
+                job.cancel()
             hub.meeting.unsubscribe(q)
 
     # ---------- 形象页音频通道 ----------

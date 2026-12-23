@@ -1,4 +1,4 @@
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from avatar import knowledge
 from avatar.config import Settings
@@ -63,7 +63,7 @@ def test_it_reads_what_the_owners_claude_remembers(tmp_path, monkeypatch):
     (proj / "README.md").write_text("# 商城\n\n卖东西的。", encoding="utf-8")
     assert knowledge.memory_dir(proj) is None and knowledge.memory_index(proj) == "" and knowledge.owner_rules() == ""
 
-    mem = home / "projects" / str(proj).replace("/", "-").replace(".", "-").replace("_", "-") / "memory"
+    mem = home / "projects" / knowledge._encode(proj) / "memory"
     mem.mkdir(parents=True)
     (mem / "MEMORY.md").write_text("- [发布流程](release.md) — 周四发版，先灰度\n", encoding="utf-8")
     (home / "CLAUDE.md").write_text("# 全局偏好\n\n- 始终用中文回复\n" + "x" * 3000, encoding="utf-8")
@@ -78,12 +78,38 @@ def test_it_reads_what_the_owners_claude_remembers(tmp_path, monkeypatch):
 
 def _session(home, cwd, title, name="s1"):
     import json
-    d = home / "projects" / str(cwd).replace("/", "-").replace(".", "-").replace("_", "-")
+    d = home / "projects" / knowledge._encode(cwd)
     d.mkdir(parents=True, exist_ok=True)
     lines = [{"type": "user", "cwd": str(cwd), "message": {"role": "user", "content": "这是对话内容，不该被读出来"}}]
     if title:
         lines.append({"type": "custom-title", "customTitle": title, "sessionId": name})
     (d / f"{name}.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8")
+
+
+def test_windows_sessions_match_project_boundaries_and_worktrees(tmp_path, monkeypatch):
+    class WindowsPath(PureWindowsPath):
+        def resolve(self):
+            return self
+
+        @classmethod
+        def home(cls):
+            return cls(r"C:\Users\User")
+
+    knowledge.forget()
+    monkeypatch.setattr(knowledge, "CLAUDE_HOME", tmp_path)
+    monkeypatch.setattr(knowledge, "Path", WindowsPath)
+    shop = WindowsPath.home() / "work" / "shop"
+    assert knowledge._encode(shop) == "C--Users-User-work-shop"
+    _session(tmp_path, shop / ".claude" / "worktrees" / "test", "工作树")
+    _session(tmp_path, r"c:\users\User\work\SHOP\web", "子目录")
+    _session(tmp_path, r"C:\Users\User\work\shop2", "同前缀")
+    _session(tmp_path, r"D:\work\shop", "其他盘符")
+    projects = [knowledge.Project("商城", str(shop), "", 0)]
+    sessions = {s.title: s for s in knowledge.recent_sessions(projects)}
+    assert sessions["工作树"].cwd == str(shop)
+    assert sessions["工作树"].project == sessions["子目录"].project == "商城"
+    assert sessions["同前缀"].project == "work/shop2"
+    assert sessions["其他盘符"].project == "shop"
 
 
 def test_recent_claude_sessions_tell_it_what_the_owner_has_been_doing(tmp_path, monkeypatch):

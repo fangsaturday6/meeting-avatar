@@ -47,6 +47,7 @@ class Settings:
     project_dir: str = ""        # 这场会主要讨论的项目
     projects_root: str = ""      # 你所有项目所在的目录；留空 = 项目目录的上一级
     topic: str = ""              # 会议背景，开会前告诉数字人
+    brain_provider: str = "claude"  # 会议接话、派工、会后整理共用；旧设置保留 Claude
     fast_model: str = "claude-haiku-5-5"
     slow_model: str = ""         # 干活用的模型；留空 = 本机 Claude 的默认模型（最稳）
     use_my_skills: bool = False  # 做设计时是否加载你本机 Claude 的技能和插件（更强但更慢）
@@ -57,6 +58,7 @@ class Settings:
     barge_grace: float = 0.5     # 刚开口的这段时间内不算打断（防回声误触发）
     keep_audio: str = "two_hours"  # 录音留多久，见 KEEP_AUDIO。文字和声纹总是留着
     announce: bool = True        # 开会时先说一句「这场会我会记录」
+    cloud_rehear: bool = False   # 散会后把录音交给阿里云百炼的大模型听写重认（更准，录音会上传；要填密钥）
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -68,7 +70,7 @@ class Settings:
 
     def update(self, data: dict) -> list[str]:
         """只接受已知字段且类型匹配的值，返回实际改动的字段名。"""
-        changed = []
+        changes = {}
         for f in fields(self):
             if f.name not in data:
                 continue
@@ -77,6 +79,8 @@ class Settings:
                 new = float(new)
             if type(new) is not type(cur):
                 raise ValueError(f"{f.name} 的类型不对")
+            if f.name == "brain_provider" and new not in ("claude", "codex"):
+                raise ValueError("会议大脑只能选 Claude 或 Codex")
             if f.name == "voice" and new not in VOICES:
                 raise ValueError("没有这个嗓音")
             if f.name == "scene" and new not in SCENES:
@@ -96,9 +100,11 @@ class Settings:
             if f.name == "speed" and not 0.6 <= new <= 1.8:
                 raise ValueError("语速要在 0.6 到 1.8 之间")
             if new != cur:
-                setattr(self, f.name, new)
-                changed.append(f.name)
-        return changed
+                changes[f.name] = new
+        # 整批验证通过后再发布，避免非法模型设置让大脑只切了一半。
+        for name, value in changes.items():
+            setattr(self, name, value)
+        return list(changes)
 
     def save(self, path: Path = SETTINGS_FILE) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,6 +137,8 @@ _env_lock = threading.Lock()
 
 def _proxy_from_shell() -> dict:
     """终端里（~/.zshrc 等）配置的代理。"""
+    if os.name == "nt":
+        return {}
     import subprocess
     script = 'print -r -- "__PROXY__${HTTPS_PROXY:-$https_proxy}|${HTTP_PROXY:-$http_proxy}|${ALL_PROXY:-$all_proxy}|${NO_PROXY:-$no_proxy}"'
     try:
@@ -147,6 +155,8 @@ def _proxy_from_shell() -> dict:
 
 def _proxy_from_system() -> dict:
     """macOS「系统设置 › 网络 › 代理」里配置的代理。"""
+    if os.name == "nt":
+        return {}
     import re
     import subprocess
     try:

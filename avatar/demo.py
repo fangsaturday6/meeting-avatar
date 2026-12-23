@@ -20,7 +20,7 @@ os.environ.setdefault("AVATAR_WORKSPACE", tempfile.mkdtemp(prefix="avatar-demo-"
 import numpy as np  # noqa: E402
 import uvicorn  # noqa: E402
 
-from . import connect, glossary  # noqa: E402
+from . import claude_login, connect, glossary  # noqa: E402
 from .api import Hub, create_app  # noqa: E402
 from .config import DESIGN_DIR, Settings  # noqa: E402
 from .floor import WorkResult  # noqa: E402
@@ -172,6 +172,12 @@ class DemoHub(Hub):
         while self.autoplay:
             await self._play()
 
+    def set_people(self, meeting_id: str, people: int) -> None:
+        """演示时没有录音可分：走一遍「正在整理 → 整理好了」。"""
+        if self.archive.meta(meeting_id) is None:
+            raise LookupError(meeting_id)
+        self.make_minutes(meeting_id)
+
     async def _play(self) -> None:
         await asyncio.sleep(2)
         await self.floor.start()
@@ -196,9 +202,14 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8767)
     ap.add_argument("--autoplay", action="store_true", help="自动演一场会")
+    ap.add_argument("--login-expired", action="store_true", help="当作本机 claude 登录过期了（看提示长什么样）")
     args = ap.parse_args()
+    # 演示后台不真去问 claude：令牌里带 bad 的当作用不了，其余当作能用
+    claude_login.check = lambda model, timeout=40: "login" if "bad" in claude_login.token() else "ok"
+    hub = DemoHub(autoplay=args.autoplay)
+    hub.meeting.login_ok = not args.login_expired
     print(f"\n  演示后台  http://{args.host}:{args.port}/\n")
-    uvicorn.run(create_app(DemoHub(autoplay=args.autoplay)), host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(create_app(hub), host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

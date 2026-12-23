@@ -83,4 +83,4 @@ def test_connector_reports_every_client(monkeypatch):
 def test_the_guide_gives_an_agent_three_ways_in():
     text = connect.guide("http://127.0.0.1:8765/")
     assert "http://127.0.0.1:8765/mcp " in text and "http://127.0.0.1:8765/api/meetings/latest" in text
-    assert "avatar/mcp_server.py" in text and "只读" in text
+    assert "avatar/mcp_server.py" in text.replace("\\", "/") and "只读" in text

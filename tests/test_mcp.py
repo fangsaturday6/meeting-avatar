@@ -1,5 +1,6 @@
 """MCP 服务：本机的 Claude Code / Codex 通过它读会议记录。"""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -77,8 +78,8 @@ def test_runs_as_a_plain_script_over_stdio(tmp_path):
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_meeting", "arguments": {"part": "dialogue"}}}]
     r = subprocess.run([sys.executable, str(ROOT / "avatar" / "mcp_server.py")], cwd=str(tmp_path),
-                       input="\n".join(json.dumps(m) for m in msgs) + "\nnot json\n", capture_output=True, text=True,
-                       timeout=20, env={"AVATAR_WORKSPACE": str(tmp_path), "PATH": "/usr/bin:/bin"})
+                       input="\n".join(json.dumps(m) for m in msgs) + "\nnot json\n", capture_output=True, encoding="utf-8",
+                       timeout=20, env={**os.environ, "AVATAR_WORKSPACE": str(tmp_path), "PYTHONIOENCODING": "ascii"})
     out = [json.loads(l) for l in r.stdout.splitlines()]
     assert [o["id"] for o in out] == [1, 2], r.stderr
     assert out[1]["result"]["content"][0]["text"] == "[00:07:10] 张三：供应商那个接口上线了吗"
@@ -93,7 +94,7 @@ def test_bad_requests_get_an_error_instead_of_killing_the_server(tmp_path):
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "list_meetings", "arguments": {"limit": "很多"}}},
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "list_meetings"}}]
     r = subprocess.run([sys.executable, str(ROOT / "avatar" / "mcp_server.py")], input="\n".join(json.dumps(m) for m in msgs) + "\n",
-                       capture_output=True, text=True, timeout=20, env={"AVATAR_WORKSPACE": str(tmp_path), "PATH": "/usr/bin:/bin"})
+                       capture_output=True, encoding="utf-8", timeout=20, env={**os.environ, "AVATAR_WORKSPACE": str(tmp_path), "PYTHONIOENCODING": "ascii"})
     out = {o["id"]: o for o in map(json.loads, r.stdout.splitlines())}
     assert sorted(out) == [1, 2, 3, 4, 5, 6], r.stderr           # 每条都有回音，进程一直活着
     assert out[1]["result"]["isError"] and out[4]["result"]["isError"] and out[5]["result"]["isError"]

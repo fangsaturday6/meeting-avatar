@@ -2,7 +2,7 @@
 // 界面本身是后台提供的页面（avatar/web/），这里不放任何界面逻辑。
 //
 // 环境变量：AVATAR_URL      接到指定的后台，不自己起（比如演示后台 http://127.0.0.1:8767）
-//          AVATAR_PORT     后台端口（默认 8765）；这个端口上没有后台就自己起一个
+//          AVATAR_PORT     后台只用这个端口；不填时默认 8765，被别的程序占了就换一个（见 backend.js）
 //          AVATAR_PROJECT  项目目录（默认是本文件的上一级；打包后读 project.json）
 //          AVATAR_PAGE     主窗口打开哪个地址（默认 /?autostart=1），AVATAR_SIZE 窗口大小（如 440x640）
 //          AVATAR_THEME    开发用：强制 light 或 dark
@@ -12,8 +12,10 @@ const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, nativeTheme,
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { locate, probe, launchSpec, stopChild } = require('./backend.js');
 
-const BASE = (process.env.AVATAR_URL || `http://127.0.0.1:${process.env.AVATAR_PORT || 8765}`).replace(/\/$/, '');
+const DEMO = process.argv.includes('--avatar-demo') ? 'http://127.0.0.1:8767' : '';
+let BASE = (process.env.AVATAR_URL || DEMO).replace(/\/$/, '');     // 没指定时由 ensureBackend 定下来
 const PROJECT = process.env.AVATAR_PROJECT || packedProject() || path.resolve(__dirname, '..');
 const ALLOWED = ['media', 'speaker-selection', 'display-capture'];     // 麦克风、选择扬声器、系统声音
 const PAGE = process.env.AVATAR_PAGE || '/?autostart=1';
@@ -28,24 +30,29 @@ function packedProject() {
 }
 
 // ---------- 后台 ----------
-async function ping() {
-  try { return (await fetch(`${BASE}/api/state`, { signal: AbortSignal.timeout(1500) })).ok; } catch { return false; }
-}
-
 async function ensureBackend() {
-  if (await ping()) return;                        // 已经有后台在跑（比如终端里起的），直接用
-  if (process.env.AVATAR_URL) throw new Error(`没有连上 ${BASE}`);
-  const port = new URL(BASE).port || '80';
-  // 从访达启动时 PATH 里没有 uv，用登录 shell 并补上常见的安装位置
-  const cmd = `export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"; cd ${JSON.stringify(PROJECT)} && exec uv run python -m avatar --port ${port}`;
+  if (BASE) {
+    if (await probe(BASE) !== 'ours') throw new Error(`没有连上 ${BASE}`);
+    return;
+  }
+  const found = await locate(process.env.AVATAR_PORT ? [Number(process.env.AVATAR_PORT)] : undefined);
+  BASE = found.base;
+  if (found.running) return;                       // 已经有后台在跑（比如终端里起的），直接用
+  const { port } = new URL(BASE);
+  const { command, args, options } = launchSpec(PROJECT, port);
   let log = '';
-  backend = spawn('/bin/zsh', ['-lc', cmd], { stdio: ['ignore', 'pipe', 'pipe'] });
+  backend = spawn(command, args, options);
   backend.stdout.on('data', (d) => { log = (log + d).slice(-2000); });
   backend.stderr.on('data', (d) => { log = (log + d).slice(-2000); });
   let exited = false;
+  backend.once('error', (error) => {
+    log = error.message;
+    exited = true;
+    backend = null;
+  });
   backend.on('exit', () => { exited = true; backend = null; });
   for (let i = 0; i < 120; i++) {                  // 最多等一分钟
-    if (await ping()) return;
+    if (await probe(BASE) === 'ours') return;
     if (exited) break;
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -54,17 +61,18 @@ async function ensureBackend() {
 }
 
 function stopBackend() {
-  if (backend) { backend.kill('SIGTERM'); backend = null; }
+  stopChild(backend);
+  backend = null;
 }
 
 // ---------- 窗口 ----------
-const ours = (url) => url === BASE || url.startsWith(`${BASE}/`);
+const ours = (url) => BASE !== '' && (url === BASE || url.startsWith(`${BASE}/`));
 const bg = () => (nativeTheme.shouldUseDarkColors ? '#0f1012' : '#f4f3f1');
 
 function openMain() {
   win = new BrowserWindow({
     width: WIDTH, height: HEIGHT, minWidth: 320, minHeight: 440, show: false,
-    title: '小克', titleBarStyle: 'hiddenInset', backgroundColor: bg(),
+    title: '小克', titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', backgroundColor: bg(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       backgroundThrottling: false,                 // 窗口被挡住时也要照常收音、播放
@@ -131,20 +139,22 @@ function buildMenu() {
     { label: app.name, submenu: [
       { role: 'about', label: `关于${app.name}` },
       { type: 'separator' },
-      { label: '设置…', accelerator: 'Cmd+,', click: act('settings') },
-      { type: 'separator' },
-      { role: 'hide', label: `隐藏${app.name}` }, { role: 'hideOthers', label: '隐藏其他' }, { role: 'unhide', label: '全部显示' },
+      { label: '设置…', accelerator: 'CmdOrCtrl+,', click: act('settings') },
+      ...(process.platform === 'darwin' ? [
+        { type: 'separator' },
+        { role: 'hide', label: `隐藏${app.name}` }, { role: 'hideOthers', label: '隐藏其他' }, { role: 'unhide', label: '全部显示' },
+      ] : []),
       { type: 'separator' },
       { role: 'quit', label: `退出${app.name}` },
     ] },
     { label: '会议', submenu: [
-      { label: '开始会议', accelerator: 'Cmd+Return', click: act('start') },
-      { label: '结束会议', accelerator: 'Cmd+Shift+E', click: act('stop') },
+      { label: '开始会议', accelerator: 'CmdOrCtrl+Return', click: act('start') },
+      { label: '结束会议', accelerator: 'CmdOrCtrl+Shift+E', click: act('stop') },
       { type: 'separator' },
-      { label: '让它停下', accelerator: 'Cmd+.', click: act('hush') },
-      { label: '静音 / 取消静音', accelerator: 'Cmd+Shift+M', click: act('mute') },
+      { label: '让它停下', accelerator: 'CmdOrCtrl+.', click: act('hush') },
+      { label: '静音 / 取消静音', accelerator: 'CmdOrCtrl+Shift+M', click: act('mute') },
       { type: 'separator' },
-      { label: '会议记录', accelerator: 'Cmd+L', click: act('notes') },
+      { label: '会议记录', accelerator: 'CmdOrCtrl+L', click: act('notes') },
     ] },
     { role: 'editMenu', label: '编辑' },
     { label: '窗口', submenu: [

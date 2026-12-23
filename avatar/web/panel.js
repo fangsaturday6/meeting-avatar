@@ -8,9 +8,11 @@ const $ = (id) => document.getElementById(id);
 const state = emptyState();
 // view：记录页现在显示哪个视图。null = 跟着会议走（开着会看这场会，没开会看以前的会议）
 const ui = { view: null, renaming: null, settingsKey: '', engageKey: '', error: '', readerKey: '',
+  providerSaving: false, providerError: '',
   reader: { id: null, text: '', error: '', copied: false },
   agents: { busy: '', error: '', copied: false },       // busy：正在接上或取消的那个智能体
-  glossary: { busy: false, error: '', note: '' } };     // note：刚导入完，按钮上短暂显示加了几个
+  glossary: { busy: false, error: '', note: '' },       // note：刚导入完，按钮上短暂显示加了几个
+  cloudError: '', cloudSaving: false, cloudNote: '' };
 const store = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 存不了就算了 */ } },
@@ -192,7 +194,8 @@ function renderReader() {
   const r = ui.reader;
   const row = state.meetings.find((m) => m.id === r.id);
   // 会议进行中每秒有好几个状态事件：内容没变就不重画，否则选不中字、长记录会卡
-  const key = JSON.stringify([r, row, state.minuting.includes(r.id), state.minutes_result, liveId()]);
+  const key = JSON.stringify([r, row, state.minuting.includes(r.id), state.minutes_result,
+    liveId(), state.login_ok, state.settings.brain_provider]);
   if (key === ui.readerKey) return;
   ui.readerKey = key;
   const info = row ? meetingRow(row) : null;
@@ -202,6 +205,11 @@ function renderReader() {
   $('reader-sub').textContent = info ? [info.name === info.when ? '' : info.when, info.length, (row.speakers || []).join('、')].filter(Boolean).join(' · ') : '';
   $('btn-minutes').hidden = !!(info && info.state === 'live');
   $('btn-minutes').disabled = !!busy;
+  const heard = row ? row.speakers.length : 0;
+  $('btn-people').hidden = !heard || info.state === 'live';
+  $('btn-people').disabled = !!busy;
+  $('btn-people').textContent = `${heard} 人`;
+  $('btn-people').setAttribute('aria-label', `认出 ${heard} 人，改成实际人数`);
   $('btn-minutes').textContent = busy ? '正在整理…' : rec.minutes ? '重新整理纪要' : '整理纪要';
   $('btn-private').hidden = !row;
   $('btn-private').setAttribute('aria-pressed', row && row.private ? 'true' : 'false');
@@ -210,7 +218,12 @@ function renderReader() {
   const failed = state.minutes_result && state.minutes_result.id === r.id ? state.minutes_result.state : '';
   const note = r.error ? esc(r.error)
     : rec.meta.recovered === 'yes' && !failed ? '这场会是事后从运行日志里恢复的：别人说的话基本完整，它的长回答只留下了开头'
+    : failed === 'resplit_failed' ? '没能重新分人，记录没有动，过一会儿再试一次'
+    : failed === 'failed' && state.login_ok === false ? (state.settings.brain_provider === 'codex'
+      ? '纪要没整理成，请在终端运行 codex login 登录后再试一次'
+      : '纪要没整理成，Claude 登录过期了，到设置里填好长期令牌再点一次')
     : failed === 'failed' ? '纪要没整理成，多半是网络不稳，过一会儿再点一次'
+    : row && row.people > heard && !busy ? `只分得出 ${heard} 个人的声音`
     : failed === 'empty' || (row && row.minutes === 'none') ? '这场会没有可以整理的实质内容' : '';
   $('reader-body').innerHTML = `
     ${note ? `<p id="reader-note">${note}</p>` : ''}
@@ -263,7 +276,9 @@ const options = (map) => Object.entries(map || {}).map(([id, label]) => `<option
 
 function renderSettings() {
   const s = state.settings;
-  const key = JSON.stringify([s, state.voices, state.scenes, state.roles, state.projects, state.keep_audio_options]);
+  renderBrain();
+  const key = JSON.stringify([s, state.voices, state.scenes, state.roles, state.projects, state.keep_audio_options,
+    state.cloud_asr, state.connected, state.claude_login, state.login_ok, ui.loginError, ui.loginSaving]);
   if (key === ui.settingsKey) return;      // 没变就不动表单，避免打字时被改写
   ui.settingsKey = key;
   const focused = document.activeElement;
@@ -277,6 +292,7 @@ function renderSettings() {
   set('set-project', s.project_dir); set('set-projects-root', s.projects_root); set('set-topic', s.topic);
   $('set-skills').checked = !!s.use_my_skills;
   $('set-announce').checked = !!s.announce;
+  renderCloud();
   // 替我开会时默认只谈这场会的项目；要不要放开由主人自己定
   $('open-book-row').hidden = s.role !== 'delegate';
   $('set-open-book').checked = !!s.open_book;
@@ -285,6 +301,99 @@ function renderSettings() {
   $('set-projects-root').placeholder = p.root || '/Users/你/Documents';
   $('projects-count').textContent = p.names.length ? `认识 ${p.names.length} 个项目` : p.root ? '这里没找到项目' : '';
   $('projects-count').title = p.names.join('\n');
+}
+
+// 密钥和上传许可分开。只显示是否有密钥，不回显，也不把保存成功当成验证成功。
+function renderCloud() {
+  const c = state.cloud_asr || {}, on = !!state.settings.cloud_rehear;
+  const box = $('set-cloud-key'), env = c.source === 'env';
+  $('set-cloud-rehear').checked = on;
+  $('set-cloud-rehear').disabled = !state.connected;
+  $('cloud-key-status').textContent = !state.connected ? '等待连接' : env ? '已配置 · 环境变量' : c.has_key ? '已配置' : '未配置';
+  box.disabled = env || ui.cloudSaving || !state.connected;
+  box.placeholder = env ? 'DASHSCOPE_API_KEY' : c.has_key ? '输入新密钥可替换' : '粘贴 API Key';
+  $('btn-cloud-save').disabled = box.disabled || !box.value.trim();
+  $('btn-cloud-remove').hidden = env || !c.has_key;
+  $('btn-cloud-remove').disabled = box.disabled;
+  const info = on && state.settings.keep_audio === 'never' ? '录音设为「不留」，会后无法重听。'
+    : on && !c.has_key ? '请先保存密钥，未配置时使用本机重听。' : '';
+  const note = ui.cloudSaving ? '正在更新…' : [ui.cloudNote, info].filter(Boolean).join(' ');
+  $('cloud-note').hidden = !note;
+  $('cloud-note').textContent = note;
+  const err = ui.cloudError || (on ? c.error : '');
+  $('cloud-error').hidden = !err;
+  $('cloud-error').textContent = err;
+}
+
+function brainLock() {
+  if (!state.connected) return '';
+  if (!state.settings.brain_provider) return '请重启会议后台后再切换';
+  if (state.status !== 'off') return '散会并整理完记录后可以切换';
+  if (state.minuting.length || state.polishing.length) return '会议记录整理完成后可以切换';
+  return '';
+}
+
+function renderBrain() {
+  const provider = state.settings.brain_provider;
+  const select = $('set-brain-provider'), note = $('brain-provider-note');
+  const reason = brainLock();
+  select.disabled = !state.connected || !!reason || ui.providerSaving || !!ui.loginSaving;
+  if (!ui.providerSaving) select.value = provider || 'claude';
+  const message = ui.providerError || reason;
+  if (note.textContent !== message) note.textContent = message;
+  note.hidden = !message;
+  note.classList.toggle('field-error', !!ui.providerError);
+  const codex = provider === 'codex';
+  $('codex-login-error').hidden = !codex || state.login_ok !== false;
+  $('claude-token-row').hidden = codex;
+  $('claude-skills-row').hidden = codex;
+  $('projects-root-row').hidden = codex;
+  $('open-book-label').textContent = codex ? '可以查以前的公开会议' : '可以谈我的其他项目和别的会';
+  if (codex) $('claude-login-error').hidden = true;
+  else renderLogin();
+}
+
+// 本机 claude 的登录：填了长期令牌就说已填好；登录过期时告诉人去哪拿令牌
+function renderLogin() {
+  const box = $('set-claude-token');
+  box.disabled = !!ui.loginSaving;
+  box.placeholder = ui.loginSaving ? '正在试这个令牌…' : state.claude_login?.has_token ? '已填好' : '终端里运行 claude setup-token 得到';
+  const err = ui.loginError || (state.login_ok === false ? 'Claude 登录过期了：在终端运行 claude setup-token，把得到的令牌贴到这里' : '');
+  $('claude-login-error').hidden = !err;
+  $('claude-login-error').textContent = err;
+}
+
+async function saveClaudeToken() {
+  const box = $('set-claude-token'), token = box.value.trim();
+  box.value = '';
+  ui.loginSaving = true; ui.loginError = ''; ui.settingsKey = ''; renderSettings();
+  const r = await api.saveClaudeToken(token);      // 后台会拿它试问一句，要几秒
+  ui.loginSaving = false;
+  ui.loginError = r.ok ? '' : r.message;
+  if (r.ok) {
+    state.claude_login = r.data;
+    if (r.data.ok && state.settings.brain_provider !== 'codex') state.login_ok = true;
+  }
+  ui.settingsKey = '';
+  renderSettings();
+}
+
+async function saveCloudKey(remove = false) {
+  const box = $('set-cloud-key'), key = remove ? '' : box.value.trim();
+  if (box.disabled || (!remove && !key)) return;
+  if (remove && !window.confirm('删除本机保存的百炼 API Key？下次使用云端重听时需要重新填写。')) return;
+  ui.cloudSaving = true;
+  ui.cloudNote = ui.cloudError = '';
+  box.value = '';
+  renderCloud();
+  const r = await api.saveCloudKey(key);
+  ui.cloudSaving = false;
+  ui.cloudError = r.ok ? '' : r.message;
+  if (r.ok) {
+    state.cloud_asr = r.data;
+    ui.cloudNote = remove ? (r.data.has_key ? '已删除本机密钥，环境变量仍生效。' : '已删除本机密钥。') : '密钥已保存。';
+  }
+  renderCloud();
 }
 
 // 它说多少：少说 / 适中 / 多说。会上有人嫌它话多，它自己也会把这个调低
@@ -297,10 +406,20 @@ function renderEngagement() {
 }
 
 async function saveSetting(name, value) {
+  const provider = name === 'brain_provider';
+  if (provider) {
+    ui.providerSaving = true; ui.providerError = '';
+    renderBrain();
+  }
   const r = await api.settings({ [name]: value });
-  const err = $('settings-error');
-  err.hidden = r.ok;
-  err.textContent = r.ok ? '' : r.message;
+  if (provider) {
+    ui.providerSaving = false;
+    ui.providerError = r.ok ? '' : r.message;
+  } else {
+    const err = $('settings-error');
+    err.hidden = r.ok;
+    err.textContent = r.ok ? '' : r.message;
+  }
   if (r.ok) state.settings = r.data.settings;
   ui.settingsKey = ''; ui.engageKey = '';      // 没改成时：把选项拨回原来的位置
   renderSettings(); renderEngagement(); renderTabs();
@@ -449,7 +568,9 @@ function render(part) {
   if (part === 'all' || part === 'lines' || part === 'speakers') renderTranscript();
   if (part === 'hearing') renderHearing();
   if (part === 'all' || part === 'status' || part === 'meetings') renderMeetings();
-  if (part === 'all' || part === 'settings') renderSettings();
+  if (part === 'all' || part === 'settings' || part === 'status') renderSettings();   // status 里有 login_ok
+  if (part === 'meetings') renderBrain();      // 整理纪要期间不能切换
+  if (part === 'settings' && ui.reader.id) renderReader();
   if (part === 'all' || part === 'agents') renderAgents();
   if (part === 'all' || part === 'glossary') renderGlossary();
 }
@@ -500,6 +621,28 @@ $('btn-minutes').addEventListener('click', async () => {
   ui.reader.error = r.ok ? '' : r.message;
   renderReader();
 });
+$('btn-people').addEventListener('click', () => {
+  const row = state.meetings.find((m) => m.id === ui.reader.id);
+  if (!row) return;
+  const d = $('people-dialog');
+  if (d.dataset.meetingId !== row.id) $('people-count').value = row.people || row.speakers.length;   // 同一场关掉再开，填过的还在
+  d.dataset.meetingId = row.id;
+  $('people-error').hidden = true;
+  d.showModal();
+  $('people-count').select();
+});
+$('btn-people-cancel').addEventListener('click', () => $('people-dialog').close());
+$('people-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });   // 点遮罩
+$('people-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const d = $('people-dialog');
+  $('btn-people-ok').disabled = true;
+  const r = await api.setPeople(d.dataset.meetingId, Number($('people-count').value));   // 进行到哪了由事件流告诉我们
+  $('btn-people-ok').disabled = false;
+  $('people-error').textContent = r.ok ? '' : r.message;
+  $('people-error').hidden = r.ok;
+  if (r.ok) d.close();
+});
 $('btn-private').addEventListener('click', async () => {
   const row = state.meetings.find((m) => m.id === ui.reader.id);
   if (!row) return;
@@ -536,6 +679,16 @@ $('agents').addEventListener('click', (e) => {
 });
 $('btn-copy-agent-guide').addEventListener('click', copyAgentGuide);
 $('glossary-text').addEventListener('change', saveGlossary);
+$('set-cloud-key').addEventListener('input', () => {
+  ui.cloudNote = ui.cloudError = '';
+  renderCloud();
+});
+$('set-cloud-key').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveCloudKey(); }
+});
+$('btn-cloud-save').addEventListener('click', () => saveCloudKey());
+$('btn-cloud-remove').addEventListener('click', () => saveCloudKey(true));
+$('set-claude-token').addEventListener('change', saveClaudeToken);
 $('btn-glossary-import').addEventListener('click', () => $('glossary-file').click());
 $('glossary-file').addEventListener('change', (e) => {
   const files = [...e.target.files];

@@ -29,10 +29,14 @@ class SpeakerBook:
     真实会议里屋里收音，同一个人的长句之间常常只有 0.5~0.7。一两秒的短句更不稳定。所以：
     阈值取 0.5；短于 2 秒的只用来归属，不更新质心；短于 3 秒的对不上谁时沿用上一位，不新建说话人。
     （2026-11-14 拿两场已知人数的真实会议标定，0.55 → 0.5、新建要 3 秒：认对的时长 71%→71%、84%→88%，
-    多出来的说话人 6→3、15→8。样例库、定期合并、更严的质心更新都试过，都变差，见录音路线图结论区。）"""
+    多出来的说话人 6→3、15→8。样例库、定期合并、更严的质心更新都试过，都变差，见录音路线图结论区。）
+    长句的声纹可靠，归到已有的人要更像（long_threshold）：声音相近的两三位一旦被并成一位，质心是几个人的平均，
+    下一位相近的声音和它也能有 0.5 出头，0.5 拦不住（2026-11-20 一场会，三位女生并成了一位）。"""
 
     reliable_seconds = 2.0      # 够长才更新质心
     create_seconds = 3.0        # 够长才新建一位说话人
+    long_seconds = 15.0         # 这么长的一句……
+    long_threshold = 0.55       # ……要这么像才归到已有的人
 
     def __init__(self, threshold: float = 0.5):
         self.threshold = threshold
@@ -71,7 +75,8 @@ class SpeakerBook:
             self.last_scores[sp.name] = sim
             if sim > best_sim:
                 best, best_sim = sp, sim
-        if best is None or best_sim < self.threshold:
+        need = max(self.threshold, self.long_threshold) if seconds >= self.long_seconds else self.threshold
+        if best is None or best_sim < need:
             if seconds < self.create_seconds and self._last_voice in self.speakers:
                 return self._reuse_last()      # 不够长又对不上谁：多半还是刚才那位
             best = self._new()

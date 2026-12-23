@@ -62,6 +62,37 @@ def average_linkage(x: np.ndarray, min_sim: float) -> list[int]:
     return [int(v) for v in dense]
 
 
+def linkage_into(x: np.ndarray, count: int, min_size: float) -> list[int]:
+    """知道有几个人时用：一路并下去，停在「够大的簇（≥ min_size 行）还有 count 个」的最后一步。
+    零碎的小簇不算人。从头到尾都凑不够 count 个，就取够大的簇最多的那一步。"""
+    n = len(x)
+    if n == 0:
+        return []
+    s = (x @ x.T).astype(np.float64)
+    np.fill_diagonal(s, -np.inf)
+    size = np.ones(n)
+    label = np.arange(n)
+    best, kept = -1, label.copy()
+    for _ in range(n):
+        big = min(count, int((size >= min_size).sum()))
+        if big >= best:
+            best, kept = big, label.copy()
+        i, j = np.unravel_index(int(np.argmax(s)), s.shape)
+        if not np.isfinite(s[i, j]):
+            break
+        row = (s[i] * size[i] + s[j] * size[j]) / (size[i] + size[j])
+        s[i, :] = row
+        s[:, i] = row
+        s[i, i] = -np.inf
+        s[j, :] = -np.inf
+        s[:, j] = -np.inf
+        size[i] += size[j]
+        size[j] = 0
+        label[label == j] = i
+    _, dense = np.unique(kept, return_inverse=True)
+    return [int(v) for v in dense]
+
+
 def match_ids(overlap: Counter, labels) -> dict[int, int]:
     """新簇对上会上的说话人编号：重合得越多越优先，一个编号只给一簇；对不上的给负数（要新建一位）。
     overlap：{(簇, 会上的编号): 重合多少}。"""

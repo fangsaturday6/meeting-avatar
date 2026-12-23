@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-import os
+import sys
 import tempfile
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -99,6 +99,8 @@ class Mouth:
 
     # ---- 系统 ----
     async def _system(self, text: str) -> bytes:
+        if sys.platform != "darwin":
+            raise RuntimeError("没有可用的语音合成服务，请运行 uv run python -m avatar.models 安装本地嗓音")
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "s.wav"
             proc = await asyncio.create_subprocess_exec(

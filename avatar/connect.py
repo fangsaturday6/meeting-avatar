@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import shlex
 import shutil
 import subprocess
@@ -46,7 +47,7 @@ STATES = ("on", "off", "missing", "taken", "unknown")
 
 def _run(cmd: list[str]) -> tuple[bool, str]:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)
     return r.returncode == 0, (r.stdout + r.stderr).strip()
@@ -110,13 +111,14 @@ class Connector:
 def guide(base_url: str) -> str:
     """写给智能体看的接入说明：用户复制下来，粘贴给自己的智能体，它照着把会议记录接成自己的工具。"""
     base = base_url.rstrip("/")
+    command = subprocess.list2cmdline(SERVER) if os.name == "nt" else shlex.join(SERVER)
     return (
         "这台电脑上的「会议数字人」存着我开过的每一场会：纪要（结论、待办、没定的事）、整理稿和逐句对话。\n"
         "请把它接成你的工具。之后我提到「刚才的会」「上次会议」「会上分给我的事」，就去读，不要凭印象回答。\n"
         "\n"
         "接法任选一种：\n"
         f"1. MCP（HTTP）：服务名 {NAME}，地址 {base}/mcp 。数字人开着的时候可用。\n"
-        f"2. MCP（本地命令，标准输入输出）：服务名 {NAME}，命令 {shlex.join(SERVER)} 。数字人没开也能用。\n"
+        f"2. MCP（本地命令，标准输入输出）：服务名 {NAME}，命令 {command} 。数字人没开也能用。\n"
         f"3. 不支持 MCP 就直接请求：GET {base}/api/meetings 是会议列表（JSON，新的在前）；"
         f"GET {base}/api/meetings/latest 是最近一场的全文（Markdown），把 latest 换成列表里的 id 读别的场次。\n"
         "\n"

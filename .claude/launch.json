@@ -47,6 +47,20 @@
         "--autoplay"
       ],
       "port": 8768
+    },
+    {
+      "name": "avatar-demo-login",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "python",
+        "-m",
+        "avatar.demo",
+        "--port",
+        "8769",
+        "--login-expired"
+      ],
+      "port": 8769
     }
   ]
 }

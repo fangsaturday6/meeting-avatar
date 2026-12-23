@@ -38,21 +38,63 @@
         <button id="btn-reader-close" class="icon-btn" type="button" data-icon="back" aria-label="返回" title="返回"></button>
         <div id="reader-heading"><h2 id="reader-title"></h2><p id="reader-sub"></p></div>
         <button id="btn-private" class="icon-btn" type="button" data-icon="lock" aria-pressed="false" aria-label="不给智能体看" title="不给智能体看"></button>
+        <button id="btn-people" class="text-btn" type="button" aria-haspopup="dialog" title="这场有几个人" hidden></button>
         <button id="btn-minutes" class="text-btn" type="button">整理纪要</button>
         <button id="btn-copy-path" class="text-btn" type="button">复制路径</button>
       </header>
       <div id="reader-body"></div>
     </article>
+
+    <dialog id="people-dialog" aria-labelledby="people-title">
+      <form id="people-form" method="dialog">
+        <h2 id="people-title">这场有几个人</h2>
+        <input id="people-count" name="people" type="number" min="1" max="12" step="1" inputmode="numeric" required aria-labelledby="people-title">
+        <p id="people-error" class="field-error" role="alert" hidden></p>
+        <footer><button id="btn-people-cancel" class="text-btn" type="button">取消</button>
+          <button id="btn-people-ok" class="text-btn primary" type="submit">重新分人</button></footer>
+      </form>
+    </dialog>
   </section>
 
   <form id="settings" role="tabpanel" aria-labelledby="tab-settings" autocomplete="off">
+    <label>会议大脑
+      <select id="set-brain-provider" name="brain_provider" aria-describedby="brain-provider-note" disabled>
+        <option value="claude">Claude</option>
+        <option value="codex">Codex</option>
+      </select>
+      <span id="brain-provider-note" role="status" hidden></span>
+    </label>
+    <p id="codex-login-error" class="field-error" role="alert" hidden>请在终端运行 codex login 登录 Codex</p>
+    <label id="claude-token-row" hidden>Claude 长期令牌<input id="set-claude-token" type="password" autocomplete="off" spellcheck="false"></label>
+    <p id="claude-login-error" class="field-error" role="alert" hidden></p>
+    <label class="check" id="claude-skills-row" hidden><input id="set-skills" name="use_my_skills" type="checkbox">做设计时用我本机 Claude 的技能</label>
+    <hr>
+    <section id="speech-recognition" aria-labelledby="speech-label">
+      <header><h2 id="speech-label">语音识别</h2><span>实时字幕 · 本机 SenseVoice</span></header>
+      <div class="cloud-options">
+        <label class="check"><input id="set-cloud-rehear" name="cloud_rehear" type="checkbox" aria-describedby="cloud-disclosure">会后用通义千问重听</label>
+        <p id="cloud-disclosure">开启后，录音和常用词会上传至阿里云百炼（qwen3-asr-flash）。私密会议除外。</p>
+        <div id="cloud-key-row">
+          <label for="set-cloud-key">百炼 API Key</label>
+          <span id="cloud-key-status" role="status"></span>
+          <button id="btn-cloud-remove" type="button" hidden>删除密钥</button>
+        </div>
+        <div class="cloud-entry">
+          <input id="set-cloud-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="cloud-key-status" disabled>
+          <button id="btn-cloud-save" type="button" class="text-btn primary" disabled>保存</button>
+        </div>
+        <p id="cloud-note" role="status" hidden></p>
+        <p id="cloud-error" class="field-error" role="alert" hidden></p>
+      </div>
+    </section>
+    <hr>
     <div id="engagement" class="segmented" role="radiogroup" aria-label="它说多少" data-setting="engagement"></div>
     <label>会议背景<textarea id="set-topic" name="topic" rows="3" placeholder="这场会要讨论什么、谁参加"></textarea></label>
     <div id="set-role" class="segmented" role="radiogroup" aria-label="我在不在场" data-setting="role"></div>
-    <label class="check" id="open-book-row" hidden><input id="set-open-book" name="open_book" type="checkbox">可以谈我的其他项目和别的会</label>
+    <label class="check" id="open-book-row" hidden><input id="set-open-book" name="open_book" type="checkbox"><span id="open-book-label">可以谈我的其他项目和别的会</span></label>
     <div id="set-scene" class="segmented" role="radiogroup" aria-label="场景" data-setting="scene"></div>
     <label>这场会聊的项目<input id="set-project" name="project_dir" placeholder="/Users/你/项目" spellcheck="false"></label>
-    <label>我的项目都放在<input id="set-projects-root" name="projects_root" spellcheck="false">
+    <label id="projects-root-row">我的项目都放在<input id="set-projects-root" name="projects_root" spellcheck="false">
       <output id="projects-count" for="set-projects-root set-project"></output></label>
     <hr>
     <div class="pair">
@@ -61,7 +103,6 @@
     </div>
     <label>嗓音<select id="set-voice" name="voice"></select></label>
     <label>语速<input id="set-speed" name="speed" type="range" min="0.8" max="1.5" step="0.05"></label>
-    <label class="check"><input id="set-skills" name="use_my_skills" type="checkbox">做设计时用我本机 Claude 的技能</label>
     <label class="check"><input id="set-announce" name="announce" type="checkbox">开会时先说一句会做记录</label>
     <hr>
     <label>麦克风<select id="mic-select"></select></label>

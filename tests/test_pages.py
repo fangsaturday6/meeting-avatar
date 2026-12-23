@@ -14,9 +14,13 @@ STAGE_IDS = ["stage", "avatar", "avatar-grip", "status-text", "ai-tag", "board",
              "btn-notes", "btn-settings"]
 PANEL_IDS = ["panel", "tab-notes", "tab-settings", "alerts", "btn-meetings", "tasks", "transcript", "composer", "say-kind",
              "say-text", "btn-send", "composer-error", "meetings", "reader", "reader-title", "reader-sub", "btn-reader-close",
-             "btn-private", "btn-minutes", "btn-copy-path", "reader-body", "settings", "engagement", "set-topic", "set-role", "open-book-row",
-             "set-open-book", "set-scene", "set-project", "set-projects-root", "projects-count", "set-name", "set-owner",
+             "btn-private", "btn-people", "people-dialog", "people-count", "people-error", "btn-people-cancel", "btn-people-ok", "btn-minutes", "btn-copy-path", "reader-body", "settings", "engagement", "set-topic", "set-role", "open-book-row",
+             "set-open-book", "open-book-label", "projects-root-row", "set-scene", "set-project", "set-projects-root", "projects-count", "set-name", "set-owner",
              "set-voice", "set-speed", "set-skills", "set-announce", "mic-select", "speaker-select", "set-keep-audio", "settings-error",
+             "set-brain-provider", "brain-provider-note", "codex-login-error", "claude-skills-row",
+             "claude-token-row", "set-claude-token", "claude-login-error",
+             "set-cloud-rehear", "cloud-key-row", "set-cloud-key", "cloud-error",
+             "speech-recognition", "cloud-key-status", "btn-cloud-save", "btn-cloud-remove", "cloud-note",
              "glossary", "glossary-count", "glossary-text", "btn-glossary-import", "glossary-file", "glossary-error",
              "agents", "agent-claude", "agent-codex", "btn-copy-agent-guide", "agents-error"]
 
@@ -107,6 +111,17 @@ def test_every_connectable_agent_has_its_own_switch(client):
     assert client.put("/api/agents/claude", json={"connected": True}).json()["clients"][0]["state"] == "on"
 
 
+def test_brain_selection_is_independent_of_record_access(client):
+    html = client.get("/panel").text
+    select = re.search(r'<select id="set-brain-provider" name="brain_provider".*?</select>', html, re.S)
+    assert select and re.findall(r'<option value="([^"]+)"', select[0]) == ["claude", "codex"]
+    before = client.get("/api/agents").json()["clients"]
+    for provider in ("codex", "claude"):
+        r = client.patch("/api/settings", json={"brain_provider": provider})
+        assert r.status_code == 200 and r.json()["settings"]["brain_provider"] == provider
+        assert client.get("/api/agents").json()["clients"] == before
+
+
 def test_demo_glossary_can_be_edited_without_touching_the_real_one(client, tmp_path):
     """演示后台自带几个常用词，改它、往里导入都只动临时目录里的那一份。"""
     g = client.get("/api/glossary").json()
@@ -115,3 +130,17 @@ def test_demo_glossary_can_be_edited_without_touching_the_real_one(client, tmp_p
     r = client.post("/api/glossary/import", json={"name": "客户.csv", "text": "名称,备注\n蓝湾,做 EDA 的\n北辰,\n"}).json()
     assert r["added"] == 1 and r["count"] == 3
     assert (tmp_path / "glossary.txt").read_text(encoding="utf-8") == "陈默\n北辰\n\n# 从 客户.csv 导入\n蓝湾：做 EDA 的\n"
+
+
+def test_cloud_opt_in_discloses_audio_and_glossary(client):
+    assert "录音和常用词会上传" in client.get("/panel").text
+
+
+def test_cloud_key_is_available_without_enabling_uploads(client):
+    html = client.get("/panel").text
+    assert "语音识别" in html and "百炼 API Key" in html
+    assert "hidden" not in re.search(r'<[^>]+id="cloud-key-row"[^>]*>', html)[0]
+    field = re.search(r'<input id="set-cloud-key"[^>]*>', html)[0]
+    assert 'type="password"' in field and 'name=' not in field
+    for action in ("save", "remove"):
+        assert f'<button id="btn-cloud-{action}" type="button"' in html

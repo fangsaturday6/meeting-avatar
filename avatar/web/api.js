@@ -45,11 +45,14 @@ export const api = {
   meeting: (id) => callText(`/api/meetings/${encodeURIComponent(id)}`),
   makeMinutes: (id) => call('POST', `/api/meetings/${encodeURIComponent(id)}/minutes`),
   setPrivate: (id, isPrivate) => call('PATCH', `/api/meetings/${encodeURIComponent(id)}`, { private: isPrivate }),
+  setPeople: (id, people) => call('POST', `/api/meetings/${encodeURIComponent(id)}/people`, { people }),
   figures: () => call('GET', '/api/figures'),
   agents: () => call('GET', '/api/agents'),
   connectAgent: (id, connected) => call('PUT', `/api/agents/${encodeURIComponent(id)}`, { connected }),
   glossary: () => call('GET', '/api/glossary'),
   saveGlossary: (text) => call('PUT', '/api/glossary', { text }),
+  saveCloudKey: (key) => call('PUT', '/api/cloud-asr/key', { key }),
+  saveClaudeToken: (token) => call('PUT', '/api/claude-login/token', { token }),
   importGlossary: (name, text) => call('POST', '/api/glossary/import', { name, text }),
 };
 
@@ -81,6 +84,8 @@ export function reduce(state, ev) {
     case 'projects': state.projects = ev.projects; return 'settings';
     case 'agents': if (state.agents) state.agents.clients = ev.clients; return 'agents';
     case 'glossary': state.glossary = { text: ev.text, count: ev.count }; return 'glossary';
+    case 'cloud_asr': state.cloud_asr = { has_key: ev.has_key, source: ev.source, error: ev.error }; return 'settings';
+    case 'polishing': state.polishing = ev.polishing; return 'settings';
     case 'minutes':     // 一场会的纪要开始整理 / 整理完了
       state.minuting = state.minuting.filter((id) => id !== ev.id);
       if (ev.state === 'running') state.minuting.push(ev.id);
@@ -93,17 +98,20 @@ export function reduce(state, ev) {
 export function emptyState() {
   return {
     status: 'off', started_at: 0, muted: false, brain_ok: true, stage_online: false, humans_speaking: false,
+    login_ok: true,     // 当前会议大脑的登录是否有效
     hearing: {},        // 正在说、还没说完的那段话先认出来的字（mic / system 各一份），说完了就收起来
     mic_online: true,   // 接通声音的窗口有没有把麦克风的声音送到后台；后台没报之前先当它有
     mic_health: 'ok',   // silent = 送来的一直是数字静音（麦克风被关了、没权限）
     system_health: 'ok',   // 「我在开线上会」时这台电脑放出的声音；silent = 一分钟都是零
     recording: true,    // 假 = 有人说了「这段别记」：照样听，但不进记录、不录音
     settings: {}, speakers: [], lines: [], tasks: [], board_task_id: null,
-    meetings: [], record_id: '', minuting: [], minutes_result: null, projects: { root: '', names: [] },
+    meetings: [], record_id: '', minuting: [], polishing: [], minutes_result: null, projects: { root: '', names: [] },
     agents: null,      // 会议记录接给了哪些智能体。要去问本机的 Claude Code / Codex，慢，所以不在全量状态里，由设置窗口单独取
     glossary: null,    // 常用词表（原文和词数）。可能有几百行，也不在全量状态里，由设置窗口单独取
     ready: { ears: false, speakers: false, local_voice: false },
     voices: {}, scenes: {}, roles: {}, engagements: {}, keep_audio_options: {}, task_kinds: [],
+    cloud_asr: { has_key: false, error: '' },   // 云端重听：填没填密钥（密钥本身不回到页面）、上一回为什么没认成
+    claude_login: { has_token: false },        // 填没填 claude setup-token 给的长期令牌（令牌本身不回到页面）
     connected: false,
   };
 }

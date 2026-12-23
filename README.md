@@ -4,6 +4,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT">
   <img src="https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon)-lightgrey" alt="macOS">
+  <a href="https://github.com/fangsaturday6/meeting-avatar/actions/workflows/windows.yml"><img src="https://github.com/fangsaturday6/meeting-avatar/actions/workflows/windows.yml/badge.svg" alt="Windows x64 CI"></a>
   <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12-3776ab" alt="Python 3.11 | 3.12">
 </p>
 
@@ -15,9 +16,9 @@
 </p>
 <p align="center"><sub>在听 · 在想 · 想发言 · 在说</sub></p>
 
-> **meeting-avatar** — an AI attendee that runs on your own Mac. It listens to multi-speaker meetings, waits for its turn,
+> **meeting-avatar** — an AI attendee that runs on macOS or Windows x64 (experimental). It listens to multi-speaker meetings, waits for its turn,
 > stops when interrupted, looks things up in the background, and writes the minutes afterwards. Speech recognition,
-> voice activity detection, speaker identification and speech synthesis all run locally; the brain is the `claude` CLI
+> voice activity detection, speaker identification and speech synthesis run locally by default. The brain is the `claude` or `codex` CLI
 > you are already logged in to. The interface and the recognition models are tuned for Mandarin Chinese.
 
 ## 它是什么
@@ -25,19 +26,19 @@
 你的 AI 分身，陪你开会，也可以替你去开会：
 
 - **会接话**：听得懂多人讨论，等别人把话说完再接，别人一插话就停下。
-- **会干活**：认识你电脑上的所有项目，能在后台查代码、联网查资料、翻以前的会议、出设计稿，查完口头汇报。
+- **会干活**：能在后台查代码、联网查资料、翻以前的会议、出设计稿，查完口头汇报。
 - **会记录**：散会后自动整理纪要（结论、待办、没定的事），你自己的 Claude Code、Codex 和别的智能体可以直接读到每一场会。
-- **在本机**：语音识别、断句、声纹、语音合成全部在本地运行；大脑用的是本机已登录的 `claude` 命令行，不需要任何密钥。
+- **在本机**：实时语音识别、断句、声纹和默认嗓音在本地运行。启用云端重听会上传录音和常用词。会议大脑可选本机已登录的 Codex 或 Claude，会议文字会交给所选服务处理。
 - **两种会都行**：当面开会和线上会议（腾讯会议、飞书等）共用同一套。
 
 ## 需要什么
 
 | | |
 |---|---|
-| 电脑 | Mac，Apple 芯片。在 M1 / 16GB 上开发和实测；Windows 和 Linux 没有适配 |
+| 电脑 | macOS（Apple 芯片，M1 / 16GB 上实测）或 [Windows x64（实验支持）](#windows-x64)。Linux 暂未适配 |
 | [uv](https://docs.astral.sh/uv/) | 装依赖和运行后台。Python（3.11 或 3.12）由它准备，不用自己装 |
-| [Claude Code](https://claude.com/claude-code) 命令行 | 它的大脑。要在终端里能运行 `claude` 并且已经登录；没有的话形象和界面起得来，但不会接话，也出不了纪要 |
-| Node.js | 只有想要双击就开的桌面应用时才需要 |
+| [Codex CLI](https://developers.openai.com/codex/cli/) 或 [Claude Code](https://claude.com/claude-code) | 装好并登录你要使用的命令行。缺少登录时仍能打开界面，但不能接话或整理纪要 |
+| Node.js | 桌面应用推荐 Node.js 24，浏览器版无需安装 |
 | 磁盘 | 本地语音模型约 440MB |
 
 ## 安装
@@ -53,7 +54,7 @@ uv run python -m avatar             # 启动
 然后用 Chrome 打开 http://127.0.0.1:8765/ ，点「开始」，对它说话。
 以后拉了新代码再跑一次 `uv run python -m avatar.models`，缺的模型（比如换了新版的断句模型）会补上，已有的不重下。
 
-想先看看长什么样，不下载模型、不需要 Claude 也行：
+想先看看长什么样，不下载模型、不需要登录也行：
 
 ```bash
 uv run python -m avatar.demo --autoplay
@@ -61,16 +62,58 @@ uv run python -m avatar.demo --autoplay
 
 打开 http://127.0.0.1:8767/ ，它会自己演一场会。
 
-### 装成桌面应用
+### Windows x64
+
+建议用 Windows 11 x64，在自己的用户目录下打开 PowerShell。安装 Git 和 uv。要让数字人接话和写纪要，请安装并登录 Windows 原生版 Codex 或 Claude Code，用 `where.exe codex.exe` 或 `where.exe claude.exe` 确认程序在 PATH 中。仅有 WSL 内的命令或 npm 的 `.cmd` 启动脚本时，请改用原生版。
+
+```powershell
+git clone https://github.com/fangsaturday6/meeting-avatar.git
+cd meeting-avatar
+$env:PYTHONUTF8 = "1"
+uv sync --locked --python 3.12
+uv run python -m avatar.models
+uv run python -m avatar
+```
+
+用 Edge 或 Chrome 打开 [主窗口](http://127.0.0.1:8765/)，允许使用麦克风。只想体验界面时，完成 `uv sync` 后直接运行 `uv run python -m avatar.demo --autoplay`，打开 [演示页](http://127.0.0.1:8767/)。
+
+**桌面版**需要 Node.js 24。在项目根目录执行以下命令，可以先用 `npm.cmd start` 试运行。
+
+```powershell
+cd app
+npm.cmd ci
+npm.cmd run pack
+.\dist\小克-win32\小克.exe
+```
+
+保留整个 `小克-win32` 文件夹、源码和项目里的 `.venv`。可以给 exe 创建桌面快捷方式。移动项目后要重新打包，更新依赖后要重新运行 `uv sync`。这个 exe 只用于本机启动，不能单独分发。
+
+Windows 支持仍在测试中。请先试「当面开会」。麦克风、系统声音回环和真实账号接话需要在自己的设备上验证。请下载完整语音模型，Windows 没有 macOS 的系统语音兜底。「它单独入会」下方的 BlackHole 教程只适用于 Mac。
+
+### macOS 桌面应用
 
 ```bash
-cd app && npm install && npm run pack
+cd app && npm ci && npm run pack
 ```
 
 打包出 `app/dist/小克.app`，拖到「应用程序」里，之后双击「小克」就行。应用会自己把后台起起来，退出时一起关掉；
-后台已经在跑的话就直接接上。这个应用记着项目文件夹的位置，挪了项目就重新打包一次；换个名字：`npm run pack -- 大锤`。
+后台已经在跑的话就直接接上；8765 端口被别的程序占了就换到 8775～8784 里空着的一个（`AVATAR_PORT` 可以指定只用哪个）。这个应用记着项目文件夹的位置，挪了项目就重新打包一次；换个名字：`npm run pack -- 大锤`。
 
-依赖默认从国内镜像下载（`pyproject.toml` 里的清华源、`app/.npmrc` 里的 npmmirror）。在别的网络下嫌慢，把这两处删掉就走官方源。
+Python 默认使用清华镜像，Electron 安装脚本默认使用 npmmirror。Windows 如需从 GitHub 下载 Electron，可在运行 `npm.cmd ci` 前设置 `$env:ELECTRON_MIRROR = "https://github.com/electron/electron/releases/download/v"`。
+
+## 切换会议大脑
+
+点小克窗口底部的设置，进入「设置」页，在顶部「会议大脑」选 **Codex** 或 **Claude**。选完自动保存。
+旧版本升级后沿用 Claude。开会、重听、整理纪要或整理稿期间不能切换。两边的登录互相独立，切回 Claude 时仍用原先的令牌和模型。
+「接给我的智能体」只控制会议记录的只读访问。
+
+- **Codex** 使用本机 `codex` 的登录和默认模型。可用 `codex login status` 检查登录，未登录时运行 `codex login`。
+  接话使用同一条临时会话，派工、纪要和整理稿各自独立。不会自动带入 Claude 记忆、会话标题或旧纪要。
+  只有「查资料」开启联网搜索。查代码只在「这场会聊的项目」中筛选相关源码，最多扫描 500 个符合条件的文件并选 6 段。
+  查会议从最近 50 份记录中选取最多 4 份匹配的公开片段，跳过本场。主项目未设置或关键词没匹配时可能查不到。
+  设计稿由后台保存为单页 HTML。Codex 不使用 Claude 的设计技能。
+- **Claude** 继续使用原有配置和项目背景。两种大脑都负责接话、派工、纪要和整理稿，调用失败不会自动换另一家。
+- 启动时只自动补当前大脑所开的会议，旧记录按 Claude 处理。手动重新整理旧会议时，文字会交给当前选中的大脑。
 
 ## 界面
 
@@ -99,7 +142,7 @@ cd app && npm install && npm run pack
 你用这台电脑开腾讯会议、飞书、Zoom，它在旁边听、帮你记、你问它它就答。不用装虚拟声卡，也不用给它单独的账号。
 
 1. 设置里场景选「我在开线上会」，填上你的名字。
-2. 点「开始」。第一次会要麦克风权限；还要在「系统设置 › 隐私与安全性 › 录屏与系统录音」里给小克打开
+2. 点「开始」。第一次会要麦克风权限。Windows 请检查默认播放设备，浏览器共享屏幕时勾选共享系统音频。macOS 还要在「系统设置 › 隐私与安全性 › 录屏与系统录音」里给小克打开
    「仅系统录音」（没打开时它听不到线上的人，主窗口顶部会提示）。
 3. 它分两路听：**麦克风那一路就是你**，记录里直接写你的名字，不靠声纹猜；**这台电脑放出的声音是线上的人**，
    靠声纹分谁是谁。
@@ -107,7 +150,7 @@ cd app && npm install && npm run pack
    但你和线上的人同时说话时，混在一起的那句可能记不准。它自己说的话也只有你听得到，会议里的人听不到
    （除非你的扬声器声音大到被会议软件的麦克风收进去）。
 
-开发时从终端用 `npx electron .` 启动的话，系统会把录音权限算在终端头上，要给终端开「仅系统录音」；
+macOS 开发时从终端用 `npx electron .` 启动的话，系统会把录音权限算在终端头上，要给终端开「仅系统录音」；
 打包后的应用（`npm run pack`）算它自己的。
 
 ## 它单独入会
@@ -141,9 +184,9 @@ cd app && npm install && npm run pack
 | 叫了它但它一时答不上来 | 先应一声「嗯，我想一下」，网络卡了会照实说 |
 | 「你别老插话」「你怎么不说话」 | 回一句「好」，自己把参与度调低或调高（设置窗口最上面那一排同步变化） |
 | 「查一下飞书有没有这个接口」 | 说「我查一下」，后台联网查，查完口头汇报 |
-| 「供应商那个接口上线了吗」 | 从你所有的项目里找到对的那个，只读方式查代码 |
+| 「供应商那个接口上线了吗」 | 只读查代码，Codex 只查本场主项目 |
 | 「上次开会怎么定的」 | 后台翻以前的会议记录和纪要 |
-| 「出一版登录页」 | 后台调用本机 Claude 写一个网页设计稿，显示在主窗口的资料板上 |
+| 「出一版登录页」 | 后台生成网页设计稿，显示在主窗口的资料板上 |
 | 冷场 6 秒 | 有没定的事就推一把，没有就不说 |
 | 「今天就到这」 | 用两三句话过一遍结论和谁做什么 |
 
@@ -156,14 +199,14 @@ cd app && npm install && npm run pack
   查代码只查主项目，也不翻别的会议记录——会上的人没法通过它打听你别的事。
   想放开就勾上设置里的「可以谈我的其他项目和别的会」。
 
-### 它认识你的项目
+### Claude 模式下的项目背景
 
 设置里的「这场会聊的项目」是主项目；它还会去「我的项目都放在」那个目录（不填就是主项目的上一级）
 把所有项目认一遍：只看目录名和每个项目的 CLAUDE.md / README 开头，不读代码。
 你最近用 Claude 干过活的其他目录（没有说明文件的、放在别处的）也算进来。
 会上有人提到某个系统，它知道是哪个项目，查代码时直接进对的目录。
 
-### 它背后是你的 Claude
+### Claude 模式下的个人背景
 
 它是你平时用的那个 Claude 的分身，所以开会前会先读三样东西：
 
@@ -193,13 +236,13 @@ cd app && npm install && npm run pack
   - **听的时候**：咳嗽、喘气、挪椅子这类杂音不当成话（断句模型挡一道，识别结果再挡一道）。
   - **写记录时**：语气词（嗯、呃）、拖音和口吃式的重复（「他他他就」）去掉，同一个人连着说的话并成一段。
     只删不改，别的字一个不动。「嗯」这种附和不进记录，但它自己听得到（靠这个知道对方在听）。
-  - **散会后**：纪要写好后，让 Claude 把对话书面化成「整理稿」——改同音字和错字、去掉「那个、就是、然后」
+  - **散会后**：纪要写好后，让所选大脑把对话书面化成「整理稿」——改同音字和错字、去掉「那个、就是、然后」
     这类口头禅，谁在什么时候说的不变；听不清的地方保留原样，不猜。纪要的标题和概要会一起交给它当背景，
     知道这场会在谈什么，被认成碎片的行话（「ki」「rotor」）才猜得回来。整理稿放在纪要后面，
     逐句对话留在它下面，可以对照。整理稿里多出没说过话的人、写成了总结、删得只剩一点，都会被作废。
 - 人名、公司名、行话这类识别模型不认识的词，写进**常用词**（设置窗口里有一块）：一行一个词，后面可以跟一句说明
   （`回价：供应商回复的报价`），`#` 开头是注释，改完下一次整理就生效。整理纪要和整理稿之前，先按读音找出这场会里
-  可能被认错的地方（「回家」对上了「回价」），只把这些词交给 Claude 结合上下文判断——不照着读音直接换，
+  可能被认错的地方（「回家」对上了「回价」），只把这些词交给所选大脑结合上下文判断——不照着读音直接换，
   「以及」和「一级」读音也一样。
   - **导入现成的名单**：点「导入文件」，可以一次选几个。文本文件一行一个；表格先另存成 CSV，第一列是词、第二列是说明，
     有表头就按表头找（「姓名」「名称」「客户名称」那一列是词，「说明」「备注」那一列是说明）；
@@ -220,6 +263,9 @@ cd app && npm install && npm run pack
   拼长了认得准得多（「回家」→「回价」、「请家」→「询价」）。重认出来的字比会上少很多的（听不清的地方）就不用，
   保留会上的。一口气说满 20 秒被硬切的话也拼回去，在停顿最轻的地方重新切开再认，切口处的字就不会坏。
   要一两分钟，在后台做完再整理纪要；没留录音就跳过。
+  设置里打开「散会后交给阿里云重听」并填了百炼密钥时，改成把录音切成不到 3 分钟的几块交给云端大模型听写
+  （qwen3-asr-flash）整段认：它听得到断句漏掉的抢话，三人抢话的公开录音错字率 31.6%→17.6%。认出的字按和会上逐句结果的
+  对齐分回每一句，说话人和时刻不变。录音会上传到阿里云；「不给智能体看」的会不传；没认成就照旧用本机重听。
 - 纪要里的结论、待办、没定的事每条后面带出处时刻（`（10:02:30）`），在阅读页点它跳到那段对话；
   记录里没有的时刻会被去掉，不会留下编出来的出处。
 - **录音**另存在 `workspace/audio/<会议编号>/`，和记录同名：原始声音每 60 秒一块（`mic-0000.wav` …，16k 单声道），
@@ -274,7 +320,7 @@ uv run python -m avatar.connect
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| GET | `/api/state` | 全量状态：字幕、说话人、任务、设置、会议记录列表 |
+| GET | `/api/state` | 全量状态（`app` 固定是 `meeting-avatar`，先看它确认端口上是这个后台）：字幕、说话人、任务、设置、会议记录列表 |
 | POST | `/api/meeting/start`、`/api/meeting/stop` | 开始、结束会议 |
 | POST | `/api/utterance` `{speaker, text}` | 以文字方式说一句话（没有麦克风时、Agent 参会时用） |
 | POST | `/api/say` `{text}` | 让数字人直接念一句话 |
@@ -285,17 +331,22 @@ uv run python -m avatar.connect
 | PATCH | `/api/lines/{id}` `{speaker_id}` | 这一句其实是另一位说的。改过的句子散会后核对时不动 |
 | POST | `/api/tasks` `{kind, brief}` | 直接派后台任务，kind 为 查资料 / 查代码 / 查会议 / 做设计 |
 | POST | `/api/board` `{task_id}` | 选择资料板显示哪个任务，`null` 为收起 |
-| PATCH | `/api/settings` | 改设置，字段见下表 |
+| PATCH | `/api/settings` | 改设置，字段见下表。会议或会后处理期间切换大脑返回 409 |
 | GET | `/api/figures` | `avatar/web/models/` 里有哪些 3D 形象文件，各带了哪些状态的动作文件 |
 | GET | `/api/meetings` | 会议记录列表，新的在前：编号、起止时间、标题、句数、说话人、有没有纪要、文件路径 |
 | GET | `/api/meetings/{id}` | 一场会的完整内容（Markdown 文本）；`id` 写 `latest` 是最近一场 |
 | PATCH | `/api/meetings/{id}` `{private}` | 这场会给不给智能体看（见「让你自己的 AI 读会议」）；列表里每场有 `private` |
+| POST | `/api/meetings/{id}/people` `{people}` | 这场有几个人（1~12）：拿录音按这个人数重新分一次是谁说的，再重写纪要和整理稿，后台进行，进度同样看 `minutes` 事件（没分成是 `resplit_failed`，记录不动）。正在开的会先记下，散会后照着分。要有录音；原来的记录留在 `meetings/backup/` |
 | POST | `/api/meetings/{id}/minutes` | 整理（或重新整理）这场会的纪要和整理稿，后台进行。纪要好了事件流里有 `minutes` 事件；整理稿晚一些，补进记录后再发一次 `meetings` 事件 |
 | GET | `/api/agents` | 会议记录接给了哪些智能体：`clients` 里每个有 `id`（`claude` / `codex`）和 `state`（`on` 已接上 / `off` 没接 / `missing` 没装 / `taken` 那边有个同名的别的服务 / `unknown` 没能确认）；`guide` 是写给别的智能体看的接入说明，`mcp`、`api` 是其中的地址。要去问本机的 Claude Code 和 Codex，会花一两秒 |
 | PUT | `/api/agents/{id}` `{connected}` | 把会议记录接给这个智能体，或者取消。动不了时回 409 和原因。成了之后事件流里有 `agents` 事件 |
 | GET | `/api/glossary` | 常用词表：`text` 是原文（一行一个词，后面可以跟「：说明」，`#` 开头是注释），`count` 是里面有几个词 |
 | PUT | `/api/glossary` `{text}` | 把整张词表换成这段文字。成了之后事件流里有 `glossary` 事件（带新的 `text`、`count`） |
 | POST | `/api/glossary/import` `{text, name?}` | 把一份名单并进词表，只追加还没有的词，回的 `added` 是新加了几个。`name` 是文件名，按后缀认格式：`.csv` / `.tsv` 表格、`.yaml` 公司本体，其余（或不写）当一行一个。读不懂回 400 和原因 |
+| GET | `/api/cloud-asr` | 散会后交给阿里云重听：`has_key` 填没填百炼的密钥（密钥本身读不回来），`error` 上一回为什么没认成（空的就是没出错） |
+| PUT | `/api/cloud-asr/key` `{key}` | 存百炼的密钥（只存在本机 `workspace/dashscope_key.txt`，也可以用环境变量 `DASHSCOPE_API_KEY`），空的就是删掉；格式不对回 400 |
+| GET | `/api/claude-login` | 本机 claude 的登录：`has_token` 填没填长期令牌（令牌本身读不回来），`ok` 现在能不能用（Codex 模式下为 `null`，全量状态里的 `login_ok` 对应当前大脑） |
+| PUT | `/api/claude-login/token` `{token}` | 存 `claude setup-token` 给的一年有效的令牌（只存在本机 `workspace/claude_token.txt`，也可以用环境变量 `CLAUDE_CODE_OAUTH_TOKEN`），存完马上拿它问 claude 一句试试，要几秒；用不了回 400 且不留。之后起的 claude 进程都带上它，正在开会的大脑下一轮换上。空的就是删掉，回到钥匙串里的登录 |
 | POST | `/mcp` | HTTP 方式的 MCP（一问一答，回 JSON），工具和登记给 Claude Code 的那套一样：`list_meetings`、`read_meeting`、`read_since`、`search_meetings`，都是只读的 |
 | WS | `/ws/events` | 状态事件流，连接后先收到全量快照 |
 | WS | `/ws/audio` | 主窗口的音频通道（同一时间只有一个窗口负责收音和播放）。送上来的声音帧是 `PCM1` + 4 字节小端序号 + 16k 单声道 16 位 PCM（每包 40 毫秒）；序号跳了说明中间有声音没送到。没有帧头的整包当声音。「我在开线上会」时还有这台电脑放出的声音，帧头是 `SYS1`，其余一样，各自计序号 |
@@ -315,11 +366,14 @@ uv run python -m avatar.connect
 | 对话里的 `button.who[data-speaker-id]` | `PATCH /api/speakers/{id}`（这样写下的名字同时记进常用词） |
 | `#settings` 里带 `name` 的每一项、每一组几选一（`data-setting`） | `PATCH /api/settings` |
 | 「记录」里的 `#btn-meetings`、`.meeting[data-meeting-id]` | `GET /api/meetings`、`GET /api/meetings/{id}` |
+| `#btn-people` 认出几人 → `#people-dialog` 里填 `#people-count`，`#btn-people-ok` 提交 | `POST /api/meetings/{id}/people` |
 | `#btn-minutes` 整理纪要 | `POST /api/meetings/{id}/minutes` |
 | `#btn-private` 不给智能体看（`aria-pressed` 是现在设没设） | `PATCH /api/meetings/{id}` |
 | 纪要里每条后面的时刻 `button.cite[data-clock]` | 只是跳到那段对话，不改状态 |
 | `#glossary-text` 常用词（离开输入框就存；`#glossary-count` 是词数） | `GET /api/glossary`、`PUT /api/glossary` |
 | `#btn-glossary-import` 导入文件（选文件的是 `#glossary-file`） | `POST /api/glossary/import`，一个文件一次 |
+| `#set-cloud-key` 百炼密钥（打开 `#set-cloud-rehear` 才出现，离开输入框就存；`#cloud-error` 是没认成的原因） | `PUT /api/cloud-asr/key`、`GET /api/cloud-asr` |
+| `#set-claude-token` Claude 长期令牌（离开输入框就存；`#claude-login-error` 是登录过期或令牌用不了的原因）；主窗口登录过期的提示里 `#btn-fix-login` 打开这里 | `PUT /api/claude-login/token`、`GET /api/claude-login` |
 | `#agent-claude`、`#agent-codex` 开关（`aria-checked` 是接没接上） | `PUT /api/agents/{id}` |
 | `#btn-copy-agent-guide` 复制一段话发给它 | `GET /api/agents` 的 `guide` |
 
@@ -333,6 +387,7 @@ uv run python -m avatar.connect
 
 | 字段 | 取值 | 控件 id |
 |---|---|---|
+| `brain_provider` | `codex` 或 `claude`（默认），切换接话、派工和会后整理 | `set-brain-provider` |
 | `name`、`owner` | 它的名字、你的名字 | `set-name`、`set-owner` |
 | `role` | `companion` 陪我开会 / `delegate` 替我开会 | `set-role-companion`、`set-role-delegate` |
 | `open_book` | 替我开会时能不能谈这场会之外的事，默认 `false` | `set-open-book` |
@@ -343,8 +398,9 @@ uv run python -m avatar.connect
 | `voice`、`speed` | 嗓音、语速 | `set-voice`、`set-speed` |
 | `keep_audio` | 录音留多久：`two_hours` 散会后留 2 小时（默认）/ `always` 一直留着 / `until_polished` 整理稿写好就删 / `never` 不留（取值也在 `/api/state` 的 `keep_audio_options` 里） | `set-keep-audio` |
 | `announce` | 开会时先说一句「这场会我会记录下来」，替我开会时说清是谁的 AI，默认 `true` | `set-announce` |
+| `cloud_rehear` | 散会后把录音交给阿里云百炼的 qwen3-asr-flash 整段重认（比本机重听准得多，三人抢话的公开录音错字率 31.6%→17.6%），默认 `false`。录音会上传到阿里云；「不给智能体看」的会不上传；常用词表一起交给它当背景。没填密钥或没认成时照旧用本机重听 | `set-cloud-rehear` |
 
-`/api/state` 里的 `projects` 是它认出来的项目，`minuting` 是正在整理纪要的会议。
+`/api/state` 里的 `projects` 是它认出来的项目，`minuting` 是正在重听或整理纪要的会议，`polishing` 是正在写整理稿的会议编号列表（同名事件更新）。
 `stage_online` 是有没有窗口接通了声音，`mic_online` 是那个窗口的麦克风声音有没有真的送到后台：
 开着会、`stage_online` 为真而 `mic_online` 为假，就是它现在只能说、听不到（耳机断开、麦克风被拔掉），
 主窗口会自己重新接麦克风，接不上时在顶部提示（`#btn-mic-retry` 重试）。
@@ -366,9 +422,12 @@ uv run python -m avatar.connect
 | `avatar/recluster.py` | 会后重聚类：散会后拿整场的声纹重新分一次是谁说的，结果交给 `Meeting.apply_speakers` |
 | `avatar/turns.py` | 散会后找换人的地方：小窗声纹全场聚类，一句里有几个人的切开，结果交给 `Meeting.apply_speakers` |
 | `avatar/rehear.py` | 散会后重听：同一个人接连说的碎句拼起来再认一遍，结果交给 `Meeting.rejoin_lines` |
+| `avatar/cloud_ears.py` | 散会后云端重听：按块交给百炼 qwen3-asr-flash，认出的字对齐分回会上的每一句（`spread`）；百炼密钥 |
 | `avatar/replay.py` | 重放评测台：拿存下来的录音喂给真实的耳朵，和会上听到的、和另一套参数逐句比 |
-| `avatar/fast_brain.py` | 快脑：常驻的 Claude Haiku，负责接话。它怎么说话全在这个文件的提示词里 |
-| `avatar/slow_brain.py` | 慢脑：按需启动本机 Claude Code 干活、会后整理纪要和整理稿 |
+| `avatar/fast_brain.py` | 快脑：常驻的 Claude 或 Codex，负责接话。它怎么说话全在这个文件的提示词里 |
+| `avatar/claude_login.py` | 本机 claude 的登录：长期令牌的存取、带进 claude 进程的环境（`env`），认出「登录过期」和网络问题的区别 |
+| `avatar/slow_brain.py` | 慢脑：按需派工、会后整理纪要和整理稿 |
+| `avatar/codex_client.py`、`avatar/codex_work.py` | Codex 本机进程、流式回复、打断、查询资料和设计稿落盘 |
 | `avatar/knowledge.py` | 它对你的了解：你电脑上有哪些项目、你的 Claude 记下的事 |
 | `avatar/mouth.py` | 语音合成：本地优先，在线和系统语音兜底 |
 | `avatar/meeting.py`、`speakers.py`、`config.py` | 会议状态、说话人、设置 |
@@ -491,12 +550,14 @@ uv run python tools/meeting_bench.py report ~/.cache/avatar-eval/data/Eval_Ali  
 
 ## 隐私
 
-- 声音不离开这台电脑：识别、断句、声纹都在本地；选了在线嗓音时，它要说的文字会发给在线语音服务。
-- 录音和声纹存在 `workspace/audio/`，目录只有你自己的账户能读；不想留录音就在设置里选「整理完就删」或「不留」。
-- 会议里的文字会发给你的 Claude（接话、查东西、整理纪要都靠它），走的是你本机 `claude` 命令行的登录。
-- 常用词表整张只在本机。整理一场会时，只有和这场会里的字读音对得上的那几个词（连同说明）会随记录发给你的 Claude。
+- 开会前请让参加者知道录音、转写和云端处理的范围。后台默认仅监听本机，没有账户认证，请勿向局域网或公网开放。
+- 实时识别、断句和声纹都在本地。启用阿里云重听并配置密钥后，会上传录音片段和最多 1500 个字符的常用词（不含说明）。设为「不给智能体看」会停止后续上传，已经发出的请求无法撤回。
+- 选用在线嗓音，或本地合成模型不可用而自动尝试在线合成时，要说的文字会发给在线语音服务。
+- 录音和声纹存在 `workspace/audio/`，Windows 权限由所在目录的访问控制决定。请把项目放在自己的用户目录，避开共享盘和同步盘。不想留录音就在设置里选「整理完就删」或「不留」。
+- 会议文字通过本机已登录的命令行交给所选的 Codex 或 Claude 处理。
+- 整理纪要时，只有和这场会里的字读音对得上的那几个词（连同说明）会随记录交给所选大脑。
 - 会议记录和设置只存在本机的 `workspace/` 里，这个目录不进 git。把项目拷给别人时用 `git clone`，不要直接压缩整个文件夹。
-- 把会议记录接给你的智能体之后，它在任何项目里都能读到所有场次，读到的内容会随对话发给它背后的模型服务。
+- 把会议记录接给你的智能体之后，它在任何项目里都能读到未设为私密的场次，读到的内容会随对话发给它背后的模型服务。
 
 ## 参与开发
 
@@ -505,5 +566,5 @@ uv run python tools/meeting_bench.py report ~/.cache/avatar-eval/data/Eval_Ali  
 
 ## 许可证
 
-[MIT](LICENSE)。界面里的 three.js 放在 `avatar/web/vendor/three/`，许可证在同一目录；语音模型运行时从各自的官方仓库下载，
+项目源码采用 [MIT](LICENSE)。默认形象 `avatar/web/models/figure.glb` 由混元 3D 生成，二次分发或商用前请核对生成服务的适用条款。界面里的 three.js 放在 `avatar/web/vendor/three/`，许可证在同一目录；语音模型运行时从各自的官方仓库下载，
 不在本仓库里，各有各的许可证。

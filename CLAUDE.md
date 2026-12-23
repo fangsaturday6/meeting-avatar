@@ -83,4 +83,6 @@
 - 本机 claude 会把登录账号的邮箱自动放进每个 claude 进程的上下文，没有开关能关。两道防线：提示词【分寸】里「不说」的规矩，
   和出口过滤 `avatar/redact.py`（快脑的 `_stream`、干活进程的 `_attempt` 都过它）。新起 claude 进程的地方，
   输出进到嘴、派工、屏幕、记录之前也要过 `Redactor`；验证跑 `uv run pytest -m live tests/test_live_redact.py`。
+  起 claude 进程的环境用 `claude_login.env`（带代理和 `claude setup-token` 的长期令牌）；只用 `child_env` 会退回钥匙串里
+  几小时就要续期的登录，续期一断大脑就整天报「OAuth session expired」（2026-12-15 出过）。
 - 认项目、读 Claude 记忆和会话标题都要读盘（一两秒），只能在线程里做（`Hub.refresh_projects`），不要在事件循环里调。

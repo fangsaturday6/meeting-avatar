@@ -214,6 +214,9 @@ def respond(msg, archive: Archive) -> dict | None:
 
 
 def main() -> None:
+    # 管道里的 JSON-RPC 固定用 UTF-8，不随 Windows 的系统代码页变化。
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     archive = Archive()
     for raw in sys.stdin:
         raw = raw.strip()

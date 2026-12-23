@@ -9,3 +9,11 @@ workspace/
 .DS_Store
 node_modules/
 app/dist/
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+claude_token.txt
+dashscope_key.txt
+.coverage
+.ruff_cache/

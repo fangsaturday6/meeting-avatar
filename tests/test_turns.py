@@ -74,3 +74,16 @@ def test_a_part_with_no_words_is_not_a_line_of_its_own():
     times = [0.1, 0.3, 0.5, 0.7, 2.5]
     got = cut_text(tokens, times, [(0.0, 2.0, 1), (2.0, 4.0, 2), (4.0, 6.0, 1)])
     assert got == [(0.0, 6.0, 1, "先做登录。")]
+
+
+def test_when_the_owner_says_how_many_people_the_threshold_does_not_matter():
+    """屋里收音：三个人的声音彼此有 0.5 那么像，自己估会并成一位；说了三个人就分成三位。"""
+    base = np.ones(3, dtype=np.float32) / np.sqrt(3)
+    near = [v * 0.75 + base * 0.45 for v in (A, B, C)]
+    turns = [turn(k + 1, 3.0, [near[k % 3]] * 3, 1) for k in range(6)]
+    turns.append(turn(7, 0.5, [], 9))                       # 没有声纹、原来那位也没了：不凭空多一个人
+    assert plan(turns[:6]) == ({}, {})
+    changes, splits = plan(turns, people=3)
+    who = [changes.get(k, 1) for k in range(1, 7)]
+    assert splits == {} and len(set(who)) == 3 and who[:3] == who[3:] and changes[7] in who
+    assert len({changes and plan(turns[:6], people=2)[0].get(k, 1) for k in range(1, 7)}) == 2

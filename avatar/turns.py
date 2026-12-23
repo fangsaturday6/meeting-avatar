@@ -22,7 +22,7 @@ from typing import Callable
 
 import numpy as np
 
-from .recluster import _unit, average_linkage, match_ids
+from .recluster import _unit, average_linkage, linkage_into, match_ids
 from .textutil import strip_noise
 
 WIDTH = 1.5        # 小窗多长（秒）
@@ -33,6 +33,7 @@ HOP = 0.75         # 每隔多久取一个（0.25 秒和 0.75 秒认对的一样
 # 并错了的要一句句改。
 MIN_SIM = 0.3
 MIN_SHARE = 0.05   # 一簇的小窗不到全场的这个比例，就不算一个人
+KNOWN_SHARE = 0.03  # 主人说了有几个人：话少的那位也得算上，这条线放低一点
 MIN_RUN = 1.0     # 一句里归同一位的一截短于这么多秒，并给旁边（一两个小窗认错很常见）
 MOST = 1500        # 参加聚类的小窗最多这么多个（多了均匀抽；聚类是平方级的，三小时的会也几秒算完）
 
@@ -81,18 +82,22 @@ def runs(labels, min_n: int) -> list[tuple[int, int]]:
 def plan(turns: list[Turn], cluster: Callable[[np.ndarray, float], list[int]] = average_linkage,
          min_sim: float = MIN_SIM, min_share: float = MIN_SHARE, min_run: float = MIN_RUN,
          width: float = WIDTH, hop: float = HOP, most: int = MOST,
-         short_min: float = 0.3, short_margin: float = 0.05,
+         short_min: float = 0.3, short_margin: float = 0.05, people: int = 0,
          ) -> tuple[dict[int, int], dict[int, list[tuple[float, float, int]]]]:
     """返回 (整句改判 {行号: 说话人编号}, 要切开的 {行号: [(从第几秒, 到第几秒, 说话人编号), …]})。
-    秒数从这句话的起点算；负数编号表示要新建一位（同一个负数是同一位）。"""
+    people：主人说的人数，给了就按这么多人分，不看 min_sim；0 是自己估。秒数从这句话的起点算；负数编号表示要新建一位（同一个负数是同一位）。"""
     voiced = [t for t in turns if len(t.windows)]
     if sum(len(t.windows) for t in voiced) < 3:
         return {}, {}
     x = _unit(np.concatenate([np.asarray(t.windows, dtype=np.float32).reshape(len(t.windows), -1) for t in voiced]))
     sub = x[::max(1, math.ceil(len(x) / most))]
-    labels = np.asarray(cluster(sub, min_sim))
+    if people:
+        min_share = min(min_share, KNOWN_SHARE)
+    labels = np.asarray(linkage_into(sub, people, min_share * len(sub)) if people else cluster(sub, min_sim))
     counts = np.bincount(labels)
     major = [k for k in range(len(counts)) if counts[k] >= min_share * len(labels)]
+    if people:
+        major = sorted(sorted(major, key=lambda k: -counts[k])[:people])
     if not major:
         return {}, {}
     centroids = _unit(np.stack([sub[labels == k].mean(axis=0) for k in major]))
@@ -114,11 +119,14 @@ def plan(turns: list[Turn], cluster: Callable[[np.ndarray, float], list[int]] = 
     changes: dict[int, int] = {}
     splits: dict[int, list[tuple[float, float, int]]] = {}
     min_n = max(1, math.ceil(min_run / hop - 1e-6))
+    last = mapping[int(np.argmax(np.bincount(owner)))]  # 上一句最后是谁说的
     for t in turns:
         if t.fixed:
             continue
         if t.line_id not in per:                        # 短句：整句声纹跟最像的那位走
             if t.emb is None or not len(t.emb):
+                if people and t.speaker_id not in alive:     # 没有声纹、原来那位又没有了：算上一位的，别凭空多一个人
+                    changes[t.line_id] = last
                 continue
             sims = centroids @ _unit(np.asarray(t.emb, dtype=np.float32).ravel())
             order = np.argsort(-sims)
@@ -131,6 +139,7 @@ def plan(turns: list[Turn], cluster: Callable[[np.ndarray, float], list[int]] = 
                 changes[t.line_id] = sid
             continue
         rs = runs(per[t.line_id], min_n)
+        last = mapping[rs[-1][0]]
         if len(rs) == 1:
             sid = mapping[rs[0][0]]
             if sid != t.speaker_id:

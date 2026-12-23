@@ -1,5 +1,6 @@
 """录音落盘：分块、崩溃后还能读、保留策略。"""
 import json
+import os
 import stat
 import struct
 import wave
@@ -79,7 +80,8 @@ def test_dropping_the_audio_keeps_the_text_and_voices(tmp_path):
 def test_folders_are_private_and_ids_cannot_escape(tmp_path):
     store = AudioStore(tmp_path / "audio")
     folder = store.folder("2026-11-13_101010")
-    assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
+    if os.name == "posix":
+        assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
     assert folder.parent == store.root
     for bad in ("../x", "a/b", ".."):
         try:

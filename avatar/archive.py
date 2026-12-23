@@ -195,6 +195,7 @@ def _render(m: "Meeting") -> str:
     end = m.ended_at or (m.lines[-1].t if m.lines else m.started_at)   # 没正常结束的会，以最后一句为准
     head = {
         "id": m.record_id,
+        "brain_provider": m.record_provider,
         "started": _stamp(m.started_at),
         "ended": _stamp(end),
         "bot": m.settings.name,
@@ -204,6 +205,8 @@ def _render(m: "Meeting") -> str:
         "topic": _one_line(m.settings.topic),
         "private": "yes" if m.private else "",     # 主人设了「不给智能体看」：MCP、下一场会的背景、查会议都读不到
     }
+    if m.people:
+        head["people"] = m.people       # 主人说的人数
     out = ["---", *(f"{k}: {v}" for k, v in head.items()), "---", "",
            f"# 会议记录 {head['started'][:16]}", "", "## 对话", ""]
     for l, text in paragraphs(_on_record(m.lines)):
@@ -229,10 +232,12 @@ def _meta(path: Path) -> dict:
         pass    # 读不了或被手工改坏的文件：照样列出来，只是没有摘要
     return {
         "id": path.stem,
+        "brain_provider": head.get("brain_provider", "claude"),
         "started_at": _epoch(head.get("started")),
         "ended_at": _epoch(head.get("ended")),
         "lines": int(head["lines"]) if head.get("lines", "").isdigit() else 0,
         "speakers": [s for s in head.get("speakers", "").split("、") if s],
+        "people": int(head["people"]) if head.get("people", "").isdigit() else 0,   # 主人说的人数，0 是没说
         "bot": head.get("bot", ""),
         "topic": head.get("topic", ""),
         "title": head.get("title", ""),
@@ -285,6 +290,16 @@ class Archive:
         tmp.write_text(with_minutes(text, title, summary, polished), encoding="utf-8")
         os.replace(tmp, path)
         return True
+
+    def replace(self, meeting_id: str, text: str) -> None:
+        """整份换掉一场会的记录，换之前把原来的留一份在 meetings/backup/ 里。"""
+        path = self._path(meeting_id)
+        backup = self.root / "backup"
+        backup.mkdir(exist_ok=True)
+        shutil.copy2(path, backup / f"{meeting_id}.{time.strftime('%Y%m%d%H%M%S')}.md")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
 
     def meta(self, meeting_id: str) -> dict | None:
         if not _ID.fullmatch(meeting_id) or not self._path(meeting_id).exists():

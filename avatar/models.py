@@ -129,7 +129,7 @@ def download(m: ModelFile) -> None:
         r = subprocess.run(
             ["curl", "-fL", "--retry", "5", "--retry-all-errors", "--retry-delay", "3",
              "-C", "-", "--connect-timeout", "20", "-sS", "-o", str(tmp), url],
-            capture_output=True, text=True, env=child_env(),
+            capture_output=True, encoding="utf-8", errors="replace", env=child_env(),
         )
         if r.returncode != 0:
             errors.append(r.stderr.strip()[-160:])

@@ -206,10 +206,19 @@ def _short(path: Path, root: Path | None = None) -> str:
             try:
                 rel = path.resolve().relative_to(base.resolve())
                 if rel.parts:
-                    return str(rel)
+                    return rel.as_posix()
             except (OSError, ValueError):
                 continue
     return path.name
+
+
+def _session_root(cwd: str) -> str:
+    """Claude 工作树的会话归到原项目。按路径分段，保留 Windows 盘符。"""
+    path = Path(cwd)
+    for parent in path.parents:
+        if parent.name == "worktrees" and parent.parent.name == ".claude":
+            return str(parent.parent.parent)
+    return str(path)
 
 
 def _raw_sessions(days: float = 30) -> list[tuple[float, str, str]]:
@@ -234,7 +243,7 @@ def _raw_sessions(days: float = 30) -> list[tuple[float, str, str]]:
                 continue
             title, cwd = _session_info(f)
             if title and cwd:
-                out.append((mtime, title, cwd.split("/.claude/worktrees/")[0]))   # 工作树算到原项目头上
+                out.append((mtime, title, _session_root(cwd)))
     out.sort(reverse=True)
     _cache[key] = (time.time(), out)
     return out
@@ -242,7 +251,7 @@ def _raw_sessions(days: float = 30) -> list[tuple[float, str, str]]:
 
 def _also_active(root: Path | None, projects: list["Project"]) -> list["Project"]:
     """清单里没有、但你最近在里面用 Claude 干过活的目录（没有说明文件的项目、总目录之外的项目）。"""
-    have = {str(Path(p.path).resolve()) for p in projects}
+    have = {Path(p.path).resolve() for p in projects}
     home = Path.home().resolve()
     cands: set[Path] = set()
     for _t, _title, cwd in _raw_sessions():
@@ -257,9 +266,9 @@ def _also_active(root: Path | None, projects: list["Project"]) -> list["Project"
             cands.add(real)
     found: list[Project] = []
     for real in sorted(cands, key=lambda x: len(x.parts)):       # 先上层后下层：项目里的子目录不单列
-        if str(real) in have or any(str(par) in have for par in real.parents):
+        if real in have or any(par in have for par in real.parents):
             continue
-        have.add(str(real))
+        have.add(real)
         found.append(_project(_short(real, root), real))
     return found
 
@@ -270,24 +279,26 @@ def everything(s: Settings) -> list["Project"]:
     projects = scan(root)
     projects = projects + _also_active(root, projects)
     # 最近用 Claude 干过活的排前面：会上提到的多半是手头正在做的
+    paths = {Path(p.path): p.path for p in projects}
     last: dict[str, float] = {}
     for t, _title, cwd in _raw_sessions():
-        for p in projects:
-            if cwd == p.path or cwd.startswith(p.path + "/"):
-                last[p.path] = max(last.get(p.path, 0.0), t)
+        path = Path(cwd)
+        for folder in (path, *path.parents):
+            if folder in paths:
+                last.setdefault(paths[folder], t)  # 已按时间倒序
     return sorted(projects, key=lambda p: -max(p.mtime, last.get(p.path, 0.0)))
 
 
 def recent_sessions(projects: list["Project"], limit: int = 30) -> list[Session]:
     """你最近和 Claude 的会话，新的在前，标上是哪个项目。只有标题，没有对话内容。"""
-    paths = sorted(((str(Path(p.path).resolve()), p.name) for p in projects), key=lambda x: -len(x[0]))
+    paths = {Path(p.path).resolve(): p.name for p in projects}
     seen, out = set(), []
     for t, title, cwd in _raw_sessions():
         try:
-            real = str(Path(cwd).resolve())
+            real = Path(cwd).resolve()
         except OSError:
-            real = cwd
-        name = next((n for path, n in paths if real == path or real.startswith(path + "/")), "") or _short(Path(cwd))
+            real = Path(cwd)
+        name = next((paths[p] for p in (real, *real.parents) if p in paths), "") or _short(Path(cwd))
         if (name, title) not in seen:
             seen.add((name, title))
             out.append(Session(t, name, title, cwd))

@@ -1,4 +1,4 @@
-"""慢脑：按需启动一个本机 Claude Code 进程去干活（查资料 / 查代码 / 查会议 / 做设计），会后整理纪要。
+"""慢脑：按需启动本机 Claude Code 或 Codex 去干活（查资料 / 查代码 / 查会议 / 做设计），会后整理纪要。
 
 每个任务一个独立进程，只给它完成这类任务所需的最少工具。
 """
@@ -13,9 +13,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import glossary, knowledge
+from . import claude_login, glossary, knowledge
 from .archive import MEETINGS_DIR, NO_CONTENT, Archive
-from .config import DESIGN_DIR, WORKSPACE, Settings, child_env
+from .config import DESIGN_DIR, WORKSPACE, Settings
 from .floor import WorkResult
 from .meeting import Task
 from .redact import Redactor, login_email
@@ -180,8 +180,9 @@ def describe(tool: str, inp: dict) -> str:
 
 
 class SlowBrain:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, current_id: Callable[[], str] = lambda: ""):
         self.settings = settings
+        self.current_id = current_id
 
     async def run(self, task: Task, on_progress: Callable[[str], None]) -> WorkResult:
         s = self.settings
@@ -192,6 +193,12 @@ class SlowBrain:
         where = ""
         if s.guarded and task.kind == "查会议":
             return WorkResult(False, "替主人开会时不翻别的会议记录，这个要问他本人")
+        if s.brain_provider == "codex":
+            from . import codex_work
+
+            return await codex_work.run(task, on_progress, project=project, meetings=MEETINGS_DIR,
+                                        designs=DESIGN_DIR, research_prompt=PROMPTS["查资料"],
+                                        limit=TIME_LIMITS[task.kind], current_id=self.current_id())
         if task.kind == "查代码":
             # 你的项目它都能查：工作目录放在所有项目的上一级，带上项目清单让它自己找对地方。
             # 替你开会且没放开时例外：只查这场会的项目
@@ -324,7 +331,11 @@ class SlowBrain:
         return "\n\n".join(row for good, chunk in zip(done, chunks) for row in (good.splitlines() if good else chunk))
 
     async def _write(self, prompt: str, limit: float) -> WorkResult:
-        """让 Claude 只凭这段提示写一份东西（纪要、整理稿）：不给任何工具，提示从标准输入送进去。"""
+        """只凭这段提示写纪要或整理稿，不给任何工具。"""
+        if self.settings.brain_provider == "codex":
+            from . import codex_work
+
+            return await codex_work.write(prompt, limit)
         cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--no-session-persistence", "--tools", "", "--setting-sources", "",
                "--disable-slash-commands", "--strict-mcp-config"]
@@ -352,7 +363,7 @@ class SlowBrain:
         # 干活的进程同样知道登录邮箱（命令行自动带的，关不掉）：结果和进度上屏、进记录之前过一遍
         guard = Redactor(await asyncio.to_thread(login_email))
         proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=str(cwd), env=await asyncio.to_thread(child_env),
+            *cmd, cwd=str(cwd), env=await asyncio.to_thread(claude_login.env),
             stdin=asyncio.subprocess.DEVNULL if stdin_text is None else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=16 << 20,
         )
@@ -380,6 +391,8 @@ class SlowBrain:
                 elif ev.get("type") == "result":
                     text = guard.clean((ev.get("result") or "").strip())
                     ok = not ev.get("is_error") and bool(text)
+                    if not ok and claude_login.is_login_error(text):
+                        text = claude_login.EXPIRED       # 原始报错不上屏、不进记录
                     result = WorkResult(ok, text or "没有得到结果")
             return result, False
         finally:

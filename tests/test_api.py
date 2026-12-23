@@ -1,6 +1,7 @@
 import asyncio
 import json
 import struct
+import re
 import time
 
 import pytest
@@ -40,6 +41,7 @@ def wait_for(client, cond, tries=200):
 
 def test_state_before_meeting(client):
     st = client.get("/api/state").json()
+    assert st["app"] == "meeting-avatar"           # 桌面应用靠它认出自家后台（app/backend.js）
     assert st["status"] == "off" and st["settings"]["name"] == "小克"
     assert "local" in st["voices"] and st["task_kinds"] == ["查资料", "查代码", "查会议", "做设计"]
     assert st["ready"] == {"ears": False, "speakers": False, "local_voice": False}
@@ -104,6 +106,42 @@ def test_events_stream_starts_with_snapshot_then_lines(client):
                 assert ev["line"]["text"] == "人手够"
                 break
         assert "line" in seen
+
+
+
+def test_events_stream_lets_go_when_the_window_closes(client):
+    """窗口关了、之后没有新事件，也要放掉这条连接。否则退出应用时后台一直等它，收不了尾。
+    要用真的 uvicorn：测试客户端断开时会直接取消服务端的任务，测不出来。"""
+    import socket
+    import threading
+
+    import uvicorn
+    import websockets.sync.client
+
+    hub = client.hub
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(client.app, host="127.0.0.1", port=port, lifespan="off", log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    try:
+        for _ in range(500):
+            if server.started:
+                break
+            time.sleep(0.01)
+        with websockets.sync.client.connect(f"ws://127.0.0.1:{port}/ws/events") as ws:
+            json.loads(ws.recv())
+            assert len(hub.meeting._subs) == 1
+        for _ in range(200):
+            if not hub.meeting._subs:
+                break
+            time.sleep(0.01)
+        assert not hub.meeting._subs, "窗口关了，事件连接还挂着"
+    finally:
+        server.should_exit = True
+        t.join(5)
+    assert not t.is_alive(), "后台没能收尾退出"
 
 
 def test_stage_receives_clip_and_reports_playback(client):
@@ -315,7 +353,7 @@ def test_briefing_carries_the_owners_rules_and_project_memory(client, tmp_path, 
     proj = tmp_path / "work" / "shop"
     proj.mkdir(parents=True)
     (proj / "README.md").write_text("# 商城", encoding="utf-8")
-    mem = home / "projects" / str(proj).replace("/", "-").replace("_", "-").replace(".", "-") / "memory"
+    mem = home / "projects" / knowledge._encode(proj) / "memory"
     mem.mkdir(parents=True)
     (mem / "MEMORY.md").write_text("- [发布流程](release.md) — 周四发版", encoding="utf-8")
     (home / "CLAUDE.md").write_text("- 始终用中文回复", encoding="utf-8")
@@ -428,9 +466,9 @@ def test_agents_can_be_connected_and_tell_others_how_to_connect(client):
                             {"id": "codex", "name": "Codex", "state": "missing"}]
     # 写给别的智能体看的那段话：三种接法的地址都是这个后台自己的
     assert r["mcp"]["url"] == "http://testserver/mcp" and r["api"] == "http://testserver/api/meetings"
-    assert r["mcp"]["command"][-1].endswith("avatar/mcp_server.py")
+    assert r["mcp"]["command"][-1].replace("\\", "/").endswith("avatar/mcp_server.py")
     for needle in ("http://testserver/mcp", "avatar/mcp_server.py", "http://testserver/api/meetings/latest", "read_meeting"):
-        assert needle in r["guide"], needle
+        assert needle in r["guide"].replace("\\", "/"), needle
 
     with client.websocket_connect("/ws/events") as ws:
         ws.receive_json()
@@ -853,3 +891,122 @@ def test_after_the_meeting_a_line_two_people_said_is_cut_between_them(client):
     assert first != second
     assert got == [("我们先做登录", first, 0.2), ("好的，", first, 2.5), ("那我做注册吧。", second, 4.375),
                    ("注册下周给你", second, 7.0)]
+
+
+def test_the_owner_says_how_many_people_and_the_meeting_is_split_again(client):
+    import functools
+    import numpy as np
+    hub = client.hub
+    hub.brain.replies = ["[静]"] * 20
+    client.patch("/api/settings", json={"cloud_rehear": False})
+    client.post("/api/meeting/start")
+    voices = np.eye(4, dtype=np.float32)
+    with client.websocket_connect("/ws/audio") as stage:
+        for f in frames(250):
+            stage.send_bytes(f)
+        deadline = time.time() + 3
+        while hub.audio.samples < 250 * 640 and time.time() < deadline:
+            time.sleep(0.01)
+        for k, text in enumerate(("我们先做登录", "那我做注册", "测试交给我")):     # 会上全认成了同一位
+            client.portal.call(functools.partial(hub._heard, text, voices[0], seconds=2.0, at=0.5 + 3 * k))
+        client.post("/api/utterance", json={"speaker": "李工", "text": "接口文档我来写"})
+    mid = client.get("/api/state").json()["record_id"]
+    assert client.post(f"/api/meetings/{mid}/people", json={"people": 0}).status_code == 422
+    client.post("/api/meeting/stop")
+    wait_for(client, lambda s: not s["minuting"])
+    url = f"/api/meetings/{mid}/people"
+    assert client.post(url, json={"people": 3}).status_code == 409          # 认人的模型没加载
+    hub.ready["ears"] = hub.ears.has_speaker_model = True
+    hub.ears.recognize = lambda samples, lead: ""
+    hub.ears.timed = lambda samples, lead: ([], [])
+    said = iter(voices[:3])
+    hub.ears.windows = lambda samples, starts, width: np.stack([next(said)] * len(starts))
+    assert client.post("/api/meetings/2020-01-01_000000/people", json={"people": 3}).status_code == 404
+    assert client.post(url, json={"people": 3}).status_code == 202
+    wait_for(client, lambda s: not s["minuting"] and s["meetings"][0]["people"] == 3)
+    text = client.get(f"/api/meetings/{mid}").text
+    who = dict(re.findall(r"(?m)^\[[\d:]+\] ([^：]+)：(.+)$", text.partition("## 对话")[2]))
+    assert len(who) == 4 and "接口文档" in who["李工"]                       # 三个人分开了，打字的还在
+    assert client.get("/api/state").json()["meetings"][0]["speakers"]
+    assert len(list((hub.archive.root / "backup").glob(f"{mid}.*.md"))) == 1
+    hub.audio_store.drop_audio(mid)
+    r = client.post(url, json={"people": 2})
+    assert r.status_code == 409 and "录音" in r.json()["detail"]
+
+
+def test_long_lived_claude_token_is_tried_before_it_is_kept(client, monkeypatch, tmp_path):
+    from avatar import claude_login
+    monkeypatch.delenv(claude_login.ENV, raising=False)
+    monkeypatch.setattr(claude_login, "TOKEN_FILE", tmp_path / "claude_token.txt")
+    verdict = {"v": "login"}
+    monkeypatch.setattr(claude_login, "check", lambda model, timeout=40: verdict["v"])
+    client.hub.meeting.set_flag("login_ok", False)
+    state = client.get("/api/state").json()
+    assert state["login_ok"] is False and state["claude_login"] == {"has_token": False, "ok": False}
+
+    r = client.put("/api/claude-login/token", json={"token": "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz"})
+    assert r.status_code == 400 and "用不了" in r.json()["detail"]
+    assert not claude_login.TOKEN_FILE.exists()                     # 用不了的不留
+
+    verdict["v"] = "ok"
+    r = client.put("/api/claude-login/token", json={"token": "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz"})
+    assert r.status_code == 200 and r.json() == {"has_token": True, "ok": True}
+    assert "sk-ant" not in client.get("/api/state").text            # 令牌本身读不回来
+    assert client.get("/api/claude-login").json() == {"has_token": True, "ok": True}
+
+    assert client.put("/api/claude-login/token", json={"token": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"}).status_code == 400
+    assert client.put("/api/claude-login/token", json={"token": ""}).json()["has_token"] is False
+
+
+@pytest.mark.parametrize("origin", ["https://other.example", "null", "http://[invalid"])
+def test_foreign_pages_cannot_access_local_meetings(client, origin):
+    from fastapi import WebSocketDisconnect
+
+    headers = {"Origin": origin}
+    assert client.post("/api/meeting/start", headers=headers).status_code == 403
+    assert client.get("/api/state", headers=headers).status_code == 403
+    for endpoint in ("/ws/events", "/ws/audio"):
+        with pytest.raises(WebSocketDisconnect) as err:
+            with client.websocket_connect(endpoint, headers=headers):
+                pytest.fail("外站不应连上会议")
+        assert err.value.code == 1008
+    assert not client.hub.meeting.active
+
+
+def test_local_page_can_still_receive_events(client):
+    with client.websocket_connect("/ws/events", headers={"Origin": "http://127.0.0.1:8765"}) as ws:
+        assert ws.receive_json()["type"] == "snapshot"
+
+
+def test_cloud_key_controls_are_separate_from_upload_consent(client, monkeypatch, tmp_path):
+    from avatar import cloud_ears
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.setattr(cloud_ears, "KEY_FILE", tmp_path / "dashscope_key.txt")
+    path = "/api/cloud-asr/key"
+    key = "example-test-only"
+    saved = client.put(path, json={"key": key})
+    assert saved.json() == {"has_key": True, "source": "file", "error": ""}
+    assert client.get("/api/cloud-asr").json() == saved.json()
+    state = client.get("/api/state")
+    assert key not in state.text and state.json()["cloud_asr"] == saved.json()
+    assert state.json()["settings"]["cloud_rehear"] is False
+    for bad in ("invalid format", key * 15, "   "):
+        reply = client.put(path, json={"key": bad})
+        assert reply.status_code in (400, 422) and bad not in reply.text
+        assert cloud_ears.key() == key
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "environment-test-only")
+    assert client.get("/api/cloud-asr").json() == {"has_key": True, "source": "env", "error": ""}
+    assert client.put(path, json={"key": ""}).status_code == 409
+    assert client.put(path, json={"key": "ignored-test-only"}).status_code == 409
+    monkeypatch.delenv("DASHSCOPE_API_KEY")
+    assert cloud_ears.key() == key
+    assert client.put(path, json={"key": ""}).json() == {"has_key": False, "source": "", "error": ""}
+    assert not cloud_ears.KEY_FILE.exists()
+
+
+def test_invalid_claude_token_is_not_echoed(client):
+    invalid = "example-" * 60
+    response = client.put("/api/claude-login/token", json={"token": invalid})
+    assert response.status_code == 422
+    assert invalid not in response.text

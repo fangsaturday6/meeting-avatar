@@ -8,10 +8,11 @@
   "scripts": {
     "postinstall": "node setup.js",
     "start": "electron .",
-    "demo": "AVATAR_URL=http://127.0.0.1:8767 electron .",
+    "test": "node --test backend.test.js",
+    "demo": "electron . --avatar-demo",
     "pack": "node pack.js"
   },
   "devDependencies": {
-    "electron": "43.3.0"
+    "electron": "43.10.1"
   }
 }

@@ -61,6 +61,7 @@ class Meeting:
         self.settings = settings or Settings()
         self.archive = archive                  # 不给就不存档（单元测试用）
         self.record_id = ""                     # 这场会的存档编号，也是文件名
+        self.record_provider = self.settings.brain_provider
         self.ended_at = 0.0
         self.title = ""                         # 会后纪要的标题和正文（整理出来之前是空的）
         self.summary = ""
@@ -73,12 +74,14 @@ class Meeting:
         self.status = "off"
         self.muted = False
         self.brain_ok = True
+        self.login_ok = True                    # 本机 claude 的登录还有效；假 = 登录过期，要主人重新登录或填长期令牌（不随开会清空）
         self.stage_online = False               # 有窗口接通了声音（负责收音和播放）
         self.mic_online = False                 # 那个窗口的麦克风声音确实在送过来（耳机断开时会停）
         self.mic_health = "ok"                  # ok | silent（送来的一直是数字静音：麦克风被关了、没权限）
         self.system_health = "ok"               # 「我在开线上会」时这台电脑放出的声音：ok | silent（一分钟都是零，多半没给系统录音权限）
         self.humans_speaking = False
         self.hearing: dict[str, str] = {}       # 正在说、还没说完的那段话先认出来的字，按哪一路声音分（mic / system）
+        self.people = 0                         # 主人说的这场有几个人；0 是没说，散会后自己估
         self.private = False                    # 这场会不给智能体看（MCP、下一场会的背景、查会议都读不到）
         self.recording = True                   # 有人说「这段别记」就是假，说「可以记了」再恢复
         self.started_at = 0.0
@@ -121,9 +124,11 @@ class Meeting:
         self.ended_at = 0.0
         self.title = self.summary = self.polished = ""
         self.private = False
+        self.people = 0
         self.recording = True
         self.hearing = {}
         self.record_id = self.archive.new_id(self.started_at) if self.archive else ""
+        self.record_provider = self.settings.brain_provider
         self.emit("snapshot", state=self.snapshot())
 
     def set_status(self, status: str) -> None:
@@ -268,7 +273,9 @@ class Meeting:
 
         def resolve(sid: int, fallback: int | None) -> int | None:
             if sid < 0:
-                sid = created.setdefault(sid, self.speakers._new().id)
+                if sid not in created:
+                    created[sid] = self.speakers._new().id
+                sid = created[sid]
             return sid if sid in self.speakers.speakers else fallback
 
         n = 0
@@ -276,15 +283,17 @@ class Meeting:
         for line in self.lines:
             parts = (splits or {}).get(line.id) if line.who == "human" else None
             if parts and len(parts) > 1:
+                begin = line.t - parts[-1][1]           # 句子的 t 是说完的时刻，切开的每一段也一样
                 for k, (a, b, sid, text) in enumerate(parts):
                     if k == 0:
                         piece = line
                     else:
                         self._line_id += 1
-                        piece = Line(id=self._line_id, t=line.t + a, who="human", text="", off=line.off)
+                        piece = Line(id=self._line_id, t=0.0, who="human", text="", off=line.off)
                     piece.speaker_id = resolve(sid, line.speaker_id)
                     piece.speaker = self.speakers.name_of(piece.speaker_id)
                     piece.text, piece.seconds = text, round(b - a, 3)
+                    piece.t = begin + b
                     piece.at = None if line.at is None else round(line.at + a, 3)
                     out.append(piece)
                 n += 1
@@ -311,6 +320,12 @@ class Meeting:
             self.emit("snapshot", state=self.snapshot())
             self._save_soon()
         return n
+
+    def adopt(self, other: "Meeting") -> None:
+        """换成重新分过人的那一份（resplit.py）：对话和说话人都用它的，后台任务还是自己的。"""
+        self.lines, self.speakers, self._line_id = other.lines, other.speakers, other._line_id
+        self.people, self.polished = other.people, ""
+        self.emit("snapshot", state=self.snapshot())
 
     def rejoin_lines(self, merged: list[tuple[list[int], str, float]]) -> int:
         """散会后重听（rehear.py）：几句碎话换成重认出的一整句。[(行号们, 新的文字, 合起来多长), …]。
@@ -365,6 +380,7 @@ class Meeting:
             "status": self.status,
             "muted": self.muted,
             "brain_ok": self.brain_ok,
+            "login_ok": self.login_ok,
             "stage_online": self.stage_online,
             "mic_online": self.mic_online,
             "mic_health": self.mic_health,

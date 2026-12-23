@@ -33,7 +33,7 @@ async def test_code_lookup_runs_above_all_projects_with_the_index(brain, tmp_pat
     for name, doc in [("shop", "# 商城 {beta}\n\n卖东西的。"), ("erp", "# 进销存")]:
         (tmp_path / "work" / name).mkdir(parents=True)
         (tmp_path / "work" / name / "README.md").write_text(doc, encoding="utf-8")
-    mem = knowledge.CLAUDE_HOME / "projects" / str(tmp_path / "work" / "erp").replace("/", "-").replace("_", "-").replace(".", "-") / "memory"
+    mem = knowledge.CLAUDE_HOME / "projects" / knowledge._encode(tmp_path / "work" / "erp") / "memory"
     mem.mkdir(parents=True)
     (mem / "MEMORY.md").write_text("- 发版在周四", encoding="utf-8")
     brain.settings.project_dir = str(tmp_path / "work" / "shop")

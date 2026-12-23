@@ -13,6 +13,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Awaitable, Callable, Protocol
 
+from . import claude_login
 from .meeting import Line, Meeting, Task
 from .textutil import (TASK_KINDS, Reply, ReplyStream, SentenceSplitter, echo_score, fix_name,
                        is_backchannel, mentions, record_command, similar)
@@ -128,6 +129,7 @@ class Floor:
     stall_line = "不好意思，我这边网络有点卡，稍等一下。"   # 大脑连不上时，用本地语音先说这句
     stall_line_every = 45.0  # 这句话最多多久说一次
     offline_line = "我这边网络断了，暂时回答不了，恢复了你再叫我。"   # 试了几次都连不上时说这句
+    login_line = "我这边登录过期了，暂时回答不了，等主人重新登录。"   # 大脑因为登录失败答不上来时说这句
     brain_retries = 1       # 有人在等回答而大脑没答上来时，自动再试几次
     give_up_after = 12.0    # 举手最多等多久；等不到就把话咽回去
     early_cut = 1.5         # 开口后这么短时间内就被打断，算「刚开口就被打断」
@@ -182,6 +184,7 @@ class Floor:
         # 可选：问「现在正在说话的是谁」，返回声纹向量或 None。由耳朵提供
         self.voice_probe: Callable[[], Awaitable[object]] | None = None
         self._last_stall_line = -1e9
+        self._last_login_line = -1e9
         self._brain_fails = 0          # 连续几轮大脑没答上来
         self._redos = 0                # 连续几轮因为输出跑偏、什么都没说出来而重问
         if hasattr(brain, "on_retry"):
@@ -225,12 +228,14 @@ class Floor:
         try:
             await asyncio.wait_for(self.brain.start(), self.start_timeout)
             self.m.set_flag("brain_ok", True)
+            self.m.set_flag("login_ok", True)
         except asyncio.TimeoutError:
             log.warning("大脑 %.0f 秒没连上，之后有人说话时再试", self.start_timeout)
             self.m.set_flag("brain_ok", False)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             log.exception("大脑启动失败")
             self.m.set_flag("brain_ok", False)
+            self._check_login(e)
 
     async def stop(self) -> None:
         if not self.m.active:
@@ -614,6 +619,7 @@ class Floor:
             elif not derailed:
                 self._redos = 0
             self.m.set_flag("brain_ok", True)
+            self.m.set_flag("login_ok", True)
             self._brain_fails = 0
             log.info("大脑 首字%.1fs 共%.1fs｜听到：%s｜回答：%s", first or 0, self.clock() - t0,
                      att.prompt[-70:].replace("\n", " / "), rs.raw.strip()[:70].replace("\n", " ") or "（空）")
@@ -628,9 +634,10 @@ class Floor:
             self.m.set_flag("brain_ok", False)
             await self._safely(self.brain.cancel())
             self._brain_failed(att)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             log.exception("大脑出错")
             self.m.set_flag("brain_ok", False)
+            self._check_login(e)
             self._brain_failed(att)
         att.closed = True
         queue.put_nowait(None)
@@ -657,6 +664,13 @@ class Floor:
         said_something = any(x != self.stall_line and x not in self.fillers for x in att.planned)
         if said_something or not self._addressed(att.heard):
             return
+        if not self.m.login_ok:
+            # 登录过期不是网络卡：再试也一样，照实说一句就行（一分钟内不重复）
+            self._brain_fails = 0
+            if self.clock() - self._last_login_line > 60:
+                self._last_login_line = self.clock()
+                self._direct.append((self.login_line, ""))
+            return
         self._brain_fails += 1
         if self._brain_fails <= self.brain_retries:
             self.pending.insert(0, att.heard)        # 能走到这里说明有人点了它的名，heard 不会是空的
@@ -666,6 +680,11 @@ class Floor:
         else:
             self._brain_fails = 0
             self._direct.append((self.offline_line, ""))
+
+    def _check_login(self, error: BaseException) -> None:
+        """大脑的错是登录过期（不是网络）：记下来，界面据此让主人去重新登录。"""
+        if claude_login.is_login_error(str(error)) or "Codex 登录" in str(error):
+            self.m.set_flag("login_ok", False)
 
     def _brain_retrying(self, attempt: int) -> None:
         """大脑的请求失败、正在重试（多半是网络不稳）。让界面看得见；有人在等回答时先用本地语音打个招呼。"""
@@ -1025,6 +1044,8 @@ class Floor:
             except Exception:  # noqa: BLE001
                 log.exception("后台任务出错")
                 res = WorkResult(False, "中途出错了")
+        if not res.ok and "Codex 登录" in res.text:
+            self.m.set_flag("login_ok", False)
         self.m.update_task(task, status="done" if res.ok else "failed",
                            result=res.text, artifact=res.artifact, progress="")
         self.m.show_on_board(task.id)

@@ -138,14 +138,19 @@ function renderAlerts() {
   if (ui.error) items.push(['danger', esc(ui.error)]);
   if (!state.connected) items.push(['danger', '和后台断开了，正在重连']);
   else {
-    if (!state.brain_ok && state.status !== 'off') items.push(['danger', '网络不稳，它的大脑暂时连不上，正在自动重试。这段时间它不会回应']);
+    if (state.login_ok === false) items.push(['danger', state.settings.brain_provider === 'codex'
+      ? '请在终端运行 codex login 登录 Codex'
+      : 'Claude 登录过期了，它暂时不会回应<button id="btn-fix-login" type="button">去填令牌</button>']);
+    else if (!state.brain_ok && state.status !== 'off') items.push(['danger', '网络不稳，它的大脑暂时连不上，正在自动重试。这段时间它不会回应']);
     const mic = (host.running && ui.micError)
       || (deaf() ? (silentMic() ? '麦克风一直是静音，看看是不是被关了' : '麦克风没有声音，它现在只能说、听不到') : '');
     const retry = host.running ? '<button id="btn-mic-retry" type="button">重试</button>' : '';
     if (mic) items.push(['danger', esc(mic) + retry]);
     // 「我在开线上会」：系统声音那一路没接上，或者一分钟都是零（多半没给系统录音权限）
     if (isActive() && state.settings.scene === 'call' && (ui.systemError || state.system_health === 'silent')) {
-      items.push(['danger', '听不到线上会议里的人：在系统设置「隐私与安全性 › 录屏与系统录音」里给它打开「仅系统录音」']);
+      items.push(['danger', navigator.platform.startsWith('Win')
+        ? '听不到线上会议里的人，请检查默认播放设备。浏览器共享屏幕时请勾选共享系统音频。'
+        : '听不到线上会议里的人：在系统设置「隐私与安全性 › 录屏与系统录音」里给它打开「仅系统录音」']);
     }
     if (!state.ready.ears) items.push(['info', '语音模型还没装好，现在只能打字交流']);
     else if (!state.ready.speakers) items.push(['info', '声纹模型还没装好，暂时分不清是谁在说话']);
@@ -286,7 +291,10 @@ for (const [id, name] of [['btn-start', 'start'], ['btn-stop', 'stop'], ['btn-mu
   ['btn-notes', 'notes'], ['btn-settings', 'settings'], ['btn-board-close', 'closeBoard']]) {
   $(id).addEventListener('click', () => actions[name]());
 }
-$('alerts').addEventListener('click', (e) => { if (e.target.id === 'btn-mic-retry') reconfigure(); });
+$('alerts').addEventListener('click', (e) => {
+  if (e.target.id === 'btn-mic-retry') reconfigure();
+  if (e.target.id === 'btn-fix-login') openPanel('settings');
+});
 $('stage').addEventListener('pointermove', () => showDock());
 window.addEventListener('storage', (e) => { if (e.key === 'stage-devices' && host.running) reconfigure(); });
 window.shell?.onAction((name) => actions[name]?.());
