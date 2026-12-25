@@ -22,7 +22,61 @@ def heard(id, at, seconds, speaker=1, text="", who="human"):
 @pytest.fixture(autouse=True)
 def no_real_key(monkeypatch, tmp_path):
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("AIROUTER_API_KEY", raising=False)
     monkeypatch.setattr(cloud_ears, "KEY_FILE", tmp_path / "dashscope_key.txt")
+    monkeypatch.setattr(cloud_ears, "YUNFANG_KEY_FILE", tmp_path / "yunfang_key.txt", raising=False)
+
+
+def test_asr_credentials_are_not_forwarded_to_brain(monkeypatch):
+    from avatar import config
+    monkeypatch.setattr(config, "_child_env", {"AIROUTER_API_KEY": "test", "DASHSCOPE_API_KEY": "test", "PATH": "/bin"})
+    monkeypatch.setattr(config, "_answers", lambda env: True)
+    assert config.child_env() == {"PATH": "/bin"}
+
+
+def test_provider_default_and_upgrade_keep_upload_destination(tmp_path):
+    path = tmp_path / "settings.json"
+    fresh = Settings.load(path)
+    assert fresh.cloud_provider == "yunfang" and fresh.cloud_rehear is False
+    path.write_text('{"cloud_rehear": false}', encoding="utf-8")
+    assert Settings.load(path).cloud_provider == "yunfang"
+    path.write_text('{"cloud_rehear": true}', encoding="utf-8")
+    old = Settings.load(path)
+    assert old.cloud_provider == "bailian" and old.cloud_rehear is True
+    old.update({"cloud_provider": "yunfang"})
+    old.save(path)
+    assert Settings.load(path).cloud_provider == "yunfang"
+    with pytest.raises(ValueError):
+        old.update({"cloud_provider": "other"})
+    path.write_text('{"cloud_provider":"other","cloud_rehear":true}', encoding="utf-8")
+    assert not Settings.load(path).cloud_rehear
+
+
+async def test_provider_keys_and_destinations_are_isolated(monkeypatch):
+    cloud_ears.save_key("test-bailian", "bailian")
+    assert not cloud_ears.key("yunfang")
+    cloud_ears.save_key("test-yunfang", "yunfang")
+    if os.name == "posix":
+        assert cloud_ears.YUNFANG_KEY_FILE.stat().st_mode & 0o777 == 0o600
+    calls = []
+
+    def record(request):
+        calls.append((str(request.url), request.headers["Authorization"]))
+        return httpx.Response(200, json=answer("你好")[1])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(record)) as client:
+        for provider in ("yunfang", "bailian"):
+            assert await cloud_ears.recognize(client, bytes(32), provider=provider) == "你好"
+    assert calls == [
+        ("https://airouter.ickey.com.cn/v1/chat/completions", "Bearer test-yunfang"),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "Bearer test-bailian"),
+    ]
+    monkeypatch.setenv("AIROUTER_API_KEY", "env-yunfang")
+    assert cloud_ears.key("yunfang") == "env-yunfang"
+    assert cloud_ears.key("bailian") == "test-bailian"
+    monkeypatch.delenv("AIROUTER_API_KEY")
+    cloud_ears.save_key("", "yunfang")
+    assert not cloud_ears.key("yunfang") and cloud_ears.key("bailian") == "test-bailian"
 
 
 # ---------- 分块 ----------
@@ -108,27 +162,30 @@ def answer(text):
     return 200, {"choices": [{"message": {"content": text}}]}
 
 
-async def test_recognize_sends_the_audio_and_context(monkeypatch):
+@pytest.mark.parametrize("provider", ["yunfang", "bailian"])
+async def test_recognize_sends_the_audio_and_context(monkeypatch, provider):
     monkeypatch.setattr("asyncio.sleep", _no_sleep)
     seen = []
     async with fake_client([(429, {}), answer("你好")], seen) as c:
-        assert await cloud_ears.recognize(c, b"\0\0" * 1600, "常用词：回价", api_key="sk-x") == "你好"
+        assert await cloud_ears.recognize(c, b"\0\0" * 1600, "常用词：回价", api_key="sk-x", provider=provider) == "你好"
     body = seen[-1]
     assert body["model"] == "qwen3-asr-flash" and body["messages"][0]["content"][0]["text"] == "常用词：回价"
     assert body["messages"][1]["content"][0]["input_audio"]["data"].startswith("data:audio/wav;base64,")
 
 
-async def test_recognize_says_what_went_wrong_in_plain_words(monkeypatch):
+@pytest.mark.parametrize("provider, label", [("yunfang", "云坊"), ("bailian", "百炼")])
+async def test_recognize_says_what_went_wrong_in_plain_words(monkeypatch, provider, label):
     monkeypatch.setattr("asyncio.sleep", _no_sleep)
-    async with fake_client([(401, {"error": {}})]) as c:
-        with pytest.raises(cloud_ears.CloudError, match="密钥"):
-            await cloud_ears.recognize(c, b"\0\0", api_key="sk-x")
+    async with fake_client([(401, {"error": {"message": "invalid sk-x"}})]) as c:
+        with pytest.raises(cloud_ears.CloudError, match="密钥") as error:
+            await cloud_ears.recognize(c, b"\0\0", api_key="sk-x", provider=provider)
+        assert label in str(error.value) and "sk-x" not in str(error.value)
     async with fake_client([(429, {})] * 5) as c:
         with pytest.raises(cloud_ears.CloudError, match="太忙"):
-            await cloud_ears.recognize(c, b"\0\0", api_key="sk-x")
+            await cloud_ears.recognize(c, b"\0\0", api_key="sk-x", provider=provider)
     async with fake_client([]) as c:
         with pytest.raises(cloud_ears.CloudError, match="密钥"):
-            await cloud_ears.recognize(c, b"\0\0")            # 没填密钥
+            await cloud_ears.recognize(c, b"\0\0", provider=provider)            # 没填密钥
 
 
 async def _no_sleep(_s):
@@ -138,7 +195,7 @@ async def _no_sleep(_s):
 # ---------- 散会后接在一起 ----------
 @pytest.fixture
 def hub(tmp_path):
-    h = Hub(settings=Settings(), brain=FakeBrain([]), mouth=FakeMouth(), worker=FakeWorker(),
+    h = Hub(settings=Settings(cloud_provider="bailian"), brain=FakeBrain([]), mouth=FakeMouth(), worker=FakeWorker(),
             save_settings=False, archive=Archive(tmp_path), audio_store=AudioStore(tmp_path / "audio"))
     m = h.meeting
     m.record_id = "2026-12-14_100000"
@@ -155,7 +212,7 @@ def hub(tmp_path):
 
 
 async def test_cloud_rehear_replaces_the_words_and_joins_one_persons_fragments(hub, monkeypatch):
-    async def recognize(client, pcm, context="", api_key=None, *, allowed=None):
+    async def recognize(client, pcm, context="", api_key=None, *, allowed=None, provider="bailian"):
         return "服务可能也是一块吧，那个福利也不错。招聘的待遇也需要提升吧。"
     monkeypatch.setattr(cloud_ears, "recognize", recognize)
     assert await hub.cloud_rehear() == 2
@@ -178,7 +235,7 @@ async def test_cloud_rehear_is_skipped_when_off_private_or_without_a_key(hub, mo
     hub.meeting.private = False
     cloud_ears.save_key("")
     assert await hub.cloud_rehear() is None
-    assert hub.cloud_state() == {"has_key": False, "source": "", "error": "还没填百炼的密钥"}
+    assert hub.cloud_state() == {"provider": "bailian", "has_key": False, "source": "", "error": "还没填百炼的密钥"}
     assert calls == [] and hub.meeting.lines[0].text == "其可也是一块。"
 
 
@@ -198,12 +255,31 @@ async def test_when_the_cloud_fails_the_local_rehear_takes_over(hub, monkeypatch
     assert hub.meeting.lines[0].text == "其可也是一块。"
 
 
-@pytest.mark.parametrize("change", ["private", "disabled", "archived", "removed", "replaced"])
+async def test_yunfang_does_not_borrow_bailian_key_or_fail_over_to_bailian(hub, monkeypatch):
+    calls = []
+
+    async def recognize(client, pcm, context="", api_key=None, *, allowed=None, provider="bailian"):
+        calls.append((provider, api_key))
+        raise cloud_ears.CloudError("云坊密钥错误")
+
+    monkeypatch.setattr(cloud_ears, "recognize", recognize)
+    hub.settings.cloud_provider = "yunfang"
+    assert await hub.cloud_rehear() is None and calls == []
+    assert "云坊" in hub.cloud_state()["error"]
+    cloud_ears.save_key("test-yunfang", "yunfang")
+    assert await hub.cloud_rehear() is None
+    assert calls == [("yunfang", "test-yunfang")]
+    assert hub.cloud_state()["error"] == "云坊密钥错误"
+
+
+@pytest.mark.parametrize("change", ["private", "disabled", "archived", "removed", "replaced", "provider"])
 async def test_cloud_rechecks_before_next_block(hub, monkeypatch, change):
     from copy import copy
     m = hub.meeting if change != "archived" else copy(hub.meeting)
     m.lines = [heard(1, 0.0, 2.0), heard(2, 40.0, 3.0)]
     sent = []
+    if change == "provider":     # 即使两家意外填了同一串，也必须按服务商中止上传
+        cloud_ears.save_key(cloud_ears.key("bailian"), "yunfang")
     monkeypatch.setattr(hub.archive, "meta", lambda mid: {"private": bool(sent)})
 
     async def recognize(*args, **kwargs):
@@ -212,6 +288,8 @@ async def test_cloud_rechecks_before_next_block(hub, monkeypatch, change):
             hub.meeting.private = True
         if change == "disabled":
             hub.settings.cloud_rehear = False
+        if change == "provider":
+            hub.settings.cloud_provider = "yunfang"
         if change in ("removed", "replaced"):
             cloud_ears.save_key("" if change == "removed" else "new-test-key")
         return ""

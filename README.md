@@ -24,7 +24,7 @@
 - **需要查证时**，让它在后台查代码、找资料、翻之前的会议或做一版设计稿，完成后再向大家汇报。
 - **散会后**，它按说话人整理逐句记录，把结论、待办和未决问题写进纪要。点击纪要里的时间就能跳回对应的对话。
 
-实时字幕用本机 **SenseVoice**，无需百炼密钥。可选的**通义千问**负责会后重听。接话和写纪要由本机登录的 **Codex 或 Claude** 完成，会议文字会交给所选服务处理。
+实时字幕用本机 **SenseVoice**，无需云端密钥。可选的**通义千问**负责会后重听。接话和写纪要由本机登录的 **Codex 或 Claude** 完成，会议文字会交给所选服务处理。
 
 > **meeting-avatar** is a Mandarin-speaking AI meeting participant for macOS and Windows x64 (experimental).
 > It transcribes speech locally, uses Codex or Claude for conversation and minutes, and can optionally send audio and glossary terms to Qwen for a second transcription after the meeting.
@@ -117,15 +117,20 @@ Python 默认使用清华镜像，Electron 安装脚本默认使用 npmmirror。
 
 从小克底部进入 **设置 → 语音识别**，位置在「会议大脑」下方。只用本机转写可以跳过这一步。
 
-<img src="docs/images/speech-recognition.png" width="380" alt="语音识别设置，显示会后重听开关、百炼 API Key 配置状态、保存和删除密钥按钮">
+<img src="docs/images/speech-recognition.png" width="380" alt="语音识别设置，可切换云坊和阿里云百炼，分别管理密钥">
 
-1. 在「百炼 API Key」输入阿里云百炼密钥，点「保存」或按回车。「已配置」表示后台能读取密钥，实际调用时才会验证模型权限。
-2. 确认可以上传录音和常用词后，勾选「会后用通义千问重听」。开关默认关闭，保存密钥不会自动开启。开会前请确认「录音」没有选「不留」。
-3. 散会后，小克用 `qwen3-asr-flash` 重听，再整理纪要。设为「不给智能体看」的会议跳过云端重听。没有密钥或云端全部失败时，有录音就用本机重听。部分分块失败时，保留对应的会中原文。
+1. 在「重听服务商」选择 **云坊**（默认）或 **阿里云百炼**。旧版已开启重听的用户升级后仍用百炼，可以手动切换。
+2. 粘贴对应的密钥，点「保存」或按回车。「已配置」表示能读取密钥，实际重听时才会验证模型权限。
+3. 确认录音和常用词可以发给所选服务商，再勾选「会后用通义千问重听」。开关默认关闭，保存密钥不会自动开启。录音选「不留」时无法重听。
 
-**更换或停用**　输入新密钥再保存即可替换。关闭重听可保留密钥，点「删除密钥」并确认才会删除本机文件。已经发出的请求无法撤回，详见[隐私](#隐私)。
+两家都用 `qwen3-asr-flash`。切换会保留两份密钥和开关状态，替换或删除只影响当前选择。页面不回显密钥。后台优先读取对应的环境变量，有环境变量时请在启动环境中修改并重启。
 
-密钥单独保存在 `workspace/dashscope_key.txt`，页面不会回显。后台优先读取环境变量 `DASHSCOPE_API_KEY`。显示「已配置 · 环境变量」时，请在启动后台的环境中修改并重启，页面上的密钥管理会禁用。
+| 服务商 | 密钥 | 本机文件 | 环境变量 |
+| --- | --- | --- | --- |
+| 云坊 | 个人 LLM Key | `workspace/yunfang_key.txt` | `AIROUTER_API_KEY` |
+| 阿里云百炼 | 百炼 API Key | `workspace/dashscope_key.txt` | `DASHSCOPE_API_KEY` |
+
+设为「不给智能体看」的会议跳过云端重听。请勿向云坊上传业务、客户或敏感信息。切换服务商会停止当前重听的后续上传，已发出的请求无法撤回。缺少密钥或云端全部失败时，有录音就用本机重听，绝不会自动转给另一家。部分分块失败时，保留对应的会中原文。
 
 ## 切换会议大脑
 
@@ -148,7 +153,7 @@ Python 默认使用清华镜像，Electron 安装脚本默认使用 npmmirror。
 | 窗口 | 里面有什么 |
 |---|---|
 | 主窗口 | 只有它本人。状态看颜色和动作：闭眼=没开会，青=在听，紫=托下巴在想，琥珀=举手想发言，橙红=在说；头顶有光球在转=后台在干活；话筒翻上去=已静音 |
-| 设置窗口 | 「记录」：对话、任务、打字发言、派任务、以前的会议和纪要；「设置」：会议背景、陪我还是替我开会、它说多少、场景、语音识别、百炼 API Key、名字、嗓音、麦克风和扬声器、把会议记录接给你自己的智能体等 |
+| 设置窗口 | 「记录」：对话、任务、打字发言、派任务、以前的会议和纪要；「设置」：会议背景、陪我还是替我开会、它说多少、场景、语音识别、重听服务商和密钥、名字、嗓音、麦克风和扬声器、把会议记录接给你自己的智能体等 |
 
 主窗口底部的控制条：会前是「开始」和设置；开会后是静音、让它停下、结束会议、会议记录、设置，鼠标动一下才出现。
 同样的操作在菜单栏「会议」里也有，带快捷键。
@@ -363,8 +368,8 @@ uv run python -m avatar.connect
 | GET | `/api/glossary` | 常用词表：`text` 是原文（一行一个词，后面可以跟「：说明」，`#` 开头是注释），`count` 是里面有几个词 |
 | PUT | `/api/glossary` `{text}` | 把整张词表换成这段文字。成了之后事件流里有 `glossary` 事件（带新的 `text`、`count`） |
 | POST | `/api/glossary/import` `{text, name?}` | 把一份名单并进词表，只追加还没有的词，回的 `added` 是新加了几个。`name` 是文件名，按后缀认格式：`.csv` / `.tsv` 表格、`.yaml` 公司本体，其余（或不写）当一行一个。读不懂回 400 和原因 |
-| GET | `/api/cloud-asr` | 返回 `has_key`、来源 `source`（`file`、`env` 或空字符串）和最近重听错误 `error`。不返回密钥 |
-| PUT | `/api/cloud-asr/key` `{key}` | 保存或替换本机密钥，空字符串表示删除。返回配置状态并推送 `cloud_asr` 事件。格式错误返回 400 或 422，环境变量生效时返回 409 |
+| GET | `/api/cloud-asr` | 返回当前服务商 `provider`、`has_key`、来源 `source`（`file`、`env` 或空字符串）和最近重听错误 `error`。不返回密钥 |
+| PUT | `/api/cloud-asr/key` `{provider, key}` | 保存或替换当前服务商的本机密钥，空字符串表示删除。返回配置状态并推送 `cloud_asr` 事件。格式错误返回 400 或 422，环境变量生效或服务商不匹配时返回 409 |
 | GET | `/api/claude-login` | 本机 claude 的登录：`has_token` 填没填长期令牌（令牌本身读不回来），`ok` 现在能不能用（Codex 模式下为 `null`，全量状态里的 `login_ok` 对应当前大脑） |
 | PUT | `/api/claude-login/token` `{token}` | 存 `claude setup-token` 给的一年有效的令牌（只存在本机 `workspace/claude_token.txt`，也可以用环境变量 `CLAUDE_CODE_OAUTH_TOKEN`），存完马上拿它问 claude 一句试试，要几秒；用不了回 400 且不留。之后起的 claude 进程都带上它，正在开会的大脑下一轮换上。空的就是删掉，回到钥匙串里的登录 |
 | POST | `/mcp` | HTTP 方式的 MCP（一问一答，回 JSON），工具和登记给 Claude Code 的那套一样：`list_meetings`、`read_meeting`、`read_since`、`search_meetings`，都是只读的 |
@@ -392,7 +397,7 @@ uv run python -m avatar.connect
 | 纪要里每条后面的时刻 `button.cite[data-clock]` | 只是跳到那段对话，不改状态 |
 | `#glossary-text` 常用词（离开输入框就存；`#glossary-count` 是词数） | `GET /api/glossary`、`PUT /api/glossary` |
 | `#btn-glossary-import` 导入文件（选文件的是 `#glossary-file`） | `POST /api/glossary/import`，一个文件一次 |
-| `#set-cloud-key` 百炼 API Key、`#btn-cloud-save` 保存、`#btn-cloud-remove` 确认删除、`#cloud-key-status` 配置状态、`#cloud-error` 错误提示 | `PUT /api/cloud-asr/key`、`GET /api/cloud-asr` |
+| `#set-cloud-key` 云坊 LLM Key 或百炼 API Key、`#btn-cloud-save` 保存、`#btn-cloud-remove` 确认删除、`#cloud-key-status` 配置状态、`#cloud-error` 错误提示 | `PUT /api/cloud-asr/key`、`GET /api/cloud-asr` |
 | `#set-claude-token` Claude 长期令牌（离开输入框就存；`#claude-login-error` 是登录过期或令牌用不了的原因）；主窗口登录过期的提示里 `#btn-fix-login` 打开这里 | `PUT /api/claude-login/token`、`GET /api/claude-login` |
 | `#agent-claude`、`#agent-codex` 开关（`aria-checked` 是接没接上） | `PUT /api/agents/{id}` |
 | `#btn-copy-agent-guide` 复制一段话发给它 | `GET /api/agents` 的 `guide` |
@@ -418,7 +423,8 @@ uv run python -m avatar.connect
 | `voice`、`speed` | 嗓音、语速 | `set-voice`、`set-speed` |
 | `keep_audio` | 录音留多久：`two_hours` 散会后留 2 小时（默认）/ `always` 一直留着 / `until_polished` 整理稿写好就删 / `never` 不留（取值也在 `/api/state` 的 `keep_audio_options` 里） | `set-keep-audio` |
 | `announce` | 开会时先说一句「这场会我会记录下来」，替我开会时说清是谁的 AI，默认 `true` | `set-announce` |
-| `cloud_rehear` | [会后用通义千问重听](#配置通义千问)，默认 `false`。开启后上传非私密会议的录音片段和常用词 | `set-cloud-rehear` |
+| `cloud_provider` | 重听服务商，`yunfang`（默认）或 `bailian` | `set-cloud-provider` |
+| `cloud_rehear` | [会后用通义千问重听](#配置通义千问)，默认 `false`。开启时同时传 `expected_cloud_provider` 确认当前服务商，旧客户端省略时按百炼处理 | `set-cloud-rehear` |
 
 `/api/state` 里的 `projects` 是它认出来的项目，`minuting` 是正在重听或整理纪要的会议，`polishing` 是正在写整理稿的会议编号列表（同名事件更新）。
 `stage_online` 是有没有窗口接通了声音，`mic_online` 是那个窗口的麦克风声音有没有真的送到后台：
@@ -442,7 +448,7 @@ uv run python -m avatar.connect
 | `avatar/recluster.py` | 会后重聚类：散会后拿整场的声纹重新分一次是谁说的，结果交给 `Meeting.apply_speakers` |
 | `avatar/turns.py` | 散会后找换人的地方：小窗声纹全场聚类，一句里有几个人的切开，结果交给 `Meeting.apply_speakers` |
 | `avatar/rehear.py` | 散会后重听：同一个人接连说的碎句拼起来再认一遍，结果交给 `Meeting.rejoin_lines` |
-| `avatar/cloud_ears.py` | 散会后云端重听：按块交给百炼 qwen3-asr-flash，认出的字对齐分回会上的每一句（`spread`）；百炼密钥 |
+| `avatar/cloud_ears.py` | 散会后云端重听：按块通过云坊或百炼调用 qwen3-asr-flash，认出的字对齐分回会上的每一句（`spread`）；分开管理密钥 |
 | `avatar/replay.py` | 重放评测台：拿存下来的录音喂给真实的耳朵，和会上听到的、和另一套参数逐句比 |
 | `avatar/fast_brain.py` | 快脑：常驻的 Claude 或 Codex，负责接话。它怎么说话全在这个文件的提示词里 |
 | `avatar/claude_login.py` | 本机 claude 的登录：长期令牌的存取、带进 claude 进程的环境（`env`），认出「登录过期」和网络问题的区别 |
@@ -572,7 +578,7 @@ uv run python tools/meeting_bench.py report ~/.cache/avatar-eval/data/Eval_Ali  
 ## 隐私
 
 - 开会前请让参加者知道录音、转写和云端处理的范围。后台默认仅监听本机，没有账户认证，请勿向局域网或公网开放。
-- 实时识别、断句和声纹都在本地。启用阿里云重听并配置密钥后，会上传录音片段和最多 1500 个字符的常用词（不含说明）。设为「不给智能体看」会停止后续上传，已经发出的请求无法撤回。
+- 实时识别、断句和声纹都在本地。启用云端重听并配置密钥后，会向所选服务商上传录音片段和最多 1500 个字符的常用词（不含说明）。设为「不给智能体看」会停止后续上传，已经发出的请求无法撤回。
 - 选用在线嗓音，或本地合成模型不可用而自动尝试在线合成时，要说的文字会发给在线语音服务。
 - 录音和声纹存在 `workspace/audio/`，Windows 权限由所在目录的访问控制决定。请把项目放在自己的用户目录，避开共享盘和同步盘。不想留录音就在设置里选「整理完就删」或「不留」。
 - 会议文字通过本机已登录的命令行交给所选的 Codex 或 Claude 处理。

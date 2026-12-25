@@ -305,18 +305,32 @@ function renderSettings() {
 
 // 密钥和上传许可分开。只显示是否有密钥，不回显，也不把保存成功当成验证成功。
 function renderCloud() {
-  const c = state.cloud_asr || {}, on = !!state.settings.cloud_rehear;
+  const provider = state.settings.cloud_provider, on = !!state.settings.cloud_rehear;
+  const select = $('set-cloud-provider'), yunfang = provider === 'yunfang';
+  const ready = (yunfang || provider === 'bailian') && state.cloud_asr?.provider === provider;
+  const c = ready ? state.cloud_asr : {};
   const box = $('set-cloud-key'), env = c.source === 'env';
+  if (ui.lastProvider !== provider || !ready || !state.connected) {
+    box.value = '';
+    ui.lastProvider = provider;
+    ui.cloudNote = ui.cloudError = '';
+  }
+  select.value = provider || '';
+  select.disabled = !ready || ui.cloudSaving || !state.connected;
+  $('cloud-destination').textContent = select.selectedOptions[0]?.textContent || '所选服务商';
+  $('cloud-warning').hidden = !yunfang;
+  $('cloud-key-label').textContent = !ready ? '密钥' : yunfang ? '云坊 LLM Key' : '百炼 API Key';
   $('set-cloud-rehear').checked = on;
-  $('set-cloud-rehear').disabled = !state.connected;
-  $('cloud-key-status').textContent = !state.connected ? '等待连接' : env ? '已配置 · 环境变量' : c.has_key ? '已配置' : '未配置';
-  box.disabled = env || ui.cloudSaving || !state.connected;
-  box.placeholder = env ? 'DASHSCOPE_API_KEY' : c.has_key ? '输入新密钥可替换' : '粘贴 API Key';
+  $('set-cloud-rehear').disabled = select.disabled;
+  $('cloud-key-status').textContent = !state.connected ? '等待连接' : !provider ? '请重启小克' : !ready ? '正在同步…'
+    : env ? '已配置 · 环境变量' : c.has_key ? '已配置' : '未配置';
+  box.disabled = env || select.disabled;
+  box.placeholder = env ? (yunfang ? 'AIROUTER_API_KEY' : 'DASHSCOPE_API_KEY') : c.has_key ? '输入新密钥可替换' : '粘贴密钥';
   $('btn-cloud-save').disabled = box.disabled || !box.value.trim();
   $('btn-cloud-remove').hidden = env || !c.has_key;
   $('btn-cloud-remove').disabled = box.disabled;
   const info = on && state.settings.keep_audio === 'never' ? '录音设为「不留」，会后无法重听。'
-    : on && !c.has_key ? '请先保存密钥，未配置时使用本机重听。' : '';
+    : ready && on && !c.has_key ? '请先保存密钥，未配置时使用本机重听。' : '';
   const note = ui.cloudSaving ? '正在更新…' : [ui.cloudNote, info].filter(Boolean).join(' ');
   $('cloud-note').hidden = !note;
   $('cloud-note').textContent = note;
@@ -378,19 +392,38 @@ async function saveClaudeToken() {
   renderSettings();
 }
 
+async function switchCloudProvider(provider) {
+  const before = state.cloud_asr;
+  $('set-cloud-key').value = '';
+  ui.cloudNote = ui.cloudError = '';
+  ui.cloudSaving = true;
+  renderCloud();
+  const r = await api.settings({ cloud_provider: provider });
+  ui.cloudSaving = false;
+  // 另一窗口可能已再次切换，事件流中的新状态优先。
+  if (r.ok && before === state.cloud_asr) {
+    state.settings = r.data.settings;
+    state.cloud_asr = r.data.cloud_asr;
+  }
+  if (!r.ok) ui.cloudError = r.message;
+  renderCloud();
+}
+
 async function saveCloudKey(remove = false) {
   const box = $('set-cloud-key'), key = remove ? '' : box.value.trim();
+  const provider = state.settings.cloud_provider, before = state.cloud_asr;
   if (box.disabled || (!remove && !key)) return;
-  if (remove && !window.confirm('删除本机保存的百炼 API Key？下次使用云端重听时需要重新填写。')) return;
+  if (remove && !window.confirm(`删除本机保存的${$('cloud-key-label').textContent}？另一家服务商的密钥会保留。`)) return;
   ui.cloudSaving = true;
   ui.cloudNote = ui.cloudError = '';
   box.value = '';
   renderCloud();
-  const r = await api.saveCloudKey(key);
+  const r = await api.saveCloudKey(provider, key);
   ui.cloudSaving = false;
+  if (provider !== state.settings.cloud_provider || provider !== state.cloud_asr?.provider) return renderCloud();
   ui.cloudError = r.ok ? '' : r.message;
   if (r.ok) {
-    state.cloud_asr = r.data;
+    if (before === state.cloud_asr) state.cloud_asr = r.data;
     ui.cloudNote = remove ? (r.data.has_key ? '已删除本机密钥，环境变量仍生效。' : '已删除本机密钥。') : '密钥已保存。';
     clearTimeout(ui.cloudNoteTimer);
     ui.cloudNoteTimer = setTimeout(() => { ui.cloudNote = ''; renderCloud(); }, 3000);
@@ -408,12 +441,15 @@ function renderEngagement() {
 }
 
 async function saveSetting(name, value) {
+  const before = state.settings;
   const provider = name === 'brain_provider';
   if (provider) {
     ui.providerSaving = true; ui.providerError = '';
     renderBrain();
   }
-  const r = await api.settings({ [name]: value });
+  const patch = name === 'cloud_rehear' && value
+    ? { cloud_rehear: true, expected_cloud_provider: before.cloud_provider } : { [name]: value };
+  const r = await api.settings(patch);
   if (provider) {
     ui.providerSaving = false;
     ui.providerError = r.ok ? '' : r.message;
@@ -422,7 +458,7 @@ async function saveSetting(name, value) {
     err.hidden = r.ok;
     err.textContent = r.ok ? '' : r.message;
   }
-  if (r.ok) state.settings = r.data.settings;
+  if (r.ok && before === state.settings) state.settings = r.data.settings;
   ui.settingsKey = ''; ui.engageKey = '';      // 没改成时：把选项拨回原来的位置
   renderSettings(); renderEngagement(); renderTabs();
 }
@@ -673,6 +709,7 @@ $('settings').addEventListener('click', (e) => {
 });
 $('settings').addEventListener('change', (e) => {
   const t = e.target;
+  if (t.id === 'set-cloud-provider') return switchCloudProvider(t.value);
   if (t.id === 'mic-select' || t.id === 'speaker-select') {
     return store.set('stage-devices', { micId: $('mic-select').value, speakerId: $('speaker-select').value });
   }

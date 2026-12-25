@@ -1,11 +1,11 @@
-"""散会后用云端大模型听写（阿里云百炼 qwen3-asr-flash）整段重认，比本机的 SenseVoice 准得多。
+"""散会后通过云坊或阿里云百炼调用 qwen3-asr-flash 整段重认。
 
 实测（2026-12-14，`workspace/vendor-test` 公开会议录音，见录音路线图结论区）：三人抢话那段错字率
 31.6%→17.6%（腾讯会议 25.7%、飞书妙记 26.1%）。按我们的断句一句句交给它只到 27.4%：
 整段给它，断句漏掉的抢话它也听得到。所以这里按「块」认（一块不超过 BLOCK 秒），认出的字再按和
 本机逐句结果的对齐，分回会上那几句（spread）——说话人、时刻都还是会上的。
 
-只在主人打开设置里的开关、填了百炼的密钥时用；录音会上传到阿里云。「不给智能体看」的会不上传。
+只在主人打开设置里的开关、填了所选服务商的密钥时用。「不给智能体看」的会不上传。
 这是重新识别，不是改字（改字只在整理稿里做）。
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ import tempfile
 import wave
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 
@@ -29,6 +30,8 @@ log = logging.getLogger("avatar.cloud_ears")
 URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 MODEL = "qwen3-asr-flash"
 KEY_FILE = WORKSPACE / "dashscope_key.txt"
+YUNFANG_KEY_FILE = WORKSPACE / "yunfang_key.txt"
+YUNFANG_URL = "https://airouter.ickey.com.cn/v1/chat/completions"
 BLOCK = 170.0       # 一块最长这么多秒（接口一次最多收 3 分钟）
 GAP = 20.0          # 两句之间停了这么久，另起一块（没人说话的声音不用传）
 KEEP = 0.5          # 云端认出的字不到会上的这个比例，这块不用（多半是接口出了岔子）
@@ -44,17 +47,34 @@ class CloudError(Exception):
 
 
 # ---------- 密钥 ----------
-def env_key() -> str:
-    return os.environ.get("DASHSCOPE_API_KEY", "").strip()
+@dataclass(frozen=True)
+class Service:
+    name: str
+    url: str
+    env: str
+    path: Path
 
 
-def key() -> str:
-    """百炼的密钥：先看环境变量 DASHSCOPE_API_KEY，再看 workspace/dashscope_key.txt。没有就是空的。"""
-    env = env_key()
+def service(provider: str) -> Service:
+    """地址和凭据来源成对固定，不接受外部传入的地址。"""
+    if provider == "yunfang":
+        return Service("云坊", YUNFANG_URL, "AIROUTER_API_KEY", YUNFANG_KEY_FILE)
+    if provider == "bailian":
+        return Service("百炼", URL, "DASHSCOPE_API_KEY", KEY_FILE)
+    raise ValueError("未知的云端重听服务商")
+
+
+def env_key(provider: str = "bailian") -> str:
+    return os.environ.get(service(provider).env, "").strip()
+
+
+def key(provider: str = "bailian") -> str:
+    """只读所选服务商的密钥，环境变量优先。"""
+    env = env_key(provider)
     if env:
         return env
     try:
-        for line in KEY_FILE.read_text(encoding="utf-8-sig").splitlines():
+        for line in service(provider).path.read_text(encoding="utf-8-sig").splitlines():
             if line.strip() and not line.startswith("#"):
                 return line.strip()
     except OSError:
@@ -62,21 +82,22 @@ def key() -> str:
     return ""
 
 
-def save_key(value: str) -> None:
+def save_key(value: str, provider: str = "bailian") -> None:
     """存密钥（只有自己能读）。空的就删掉。"""
+    path = service(provider).path
     if not value:
-        KEY_FILE.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
         return
     value = value.strip()
     if value.startswith("#") or not re.fullmatch(r"[\x21-\x7e]{8,200}", value):
         raise ValueError("密钥格式不对")
-    KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     # 临时文件创建时就只有本人可读写。写完再替换，保存失败仍能用原来的密钥。
-    tmp = tempfile.NamedTemporaryFile(dir=KEY_FILE.parent, delete=False)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with tmp:
             tmp.write((value + "\n").encode("utf-8"))
-        os.replace(tmp.name, KEY_FILE)
+        os.replace(tmp.name, path)
     except OSError:
         os.unlink(tmp.name)
         raise
@@ -205,12 +226,14 @@ def context_of(words: dict[str, str], limit: int = 1500) -> str:
 
 
 async def recognize(client: httpx.AsyncClient, pcm: bytes, context: str = "", api_key: str | None = None,
-                    retries: int = 4, *, allowed: Callable[[], Awaitable[bool]] | None = None) -> str:
+                    retries: int = 4, *, provider: str = "bailian",
+                    allowed: Callable[[], Awaitable[bool]] | None = None) -> str:
     """一段 16k 单声道 PCM 交给云端认，返回文字。限流就等一等再试；认不成抛 CloudError。"""
     import asyncio
-    api_key = api_key or key()
+    target = service(provider)
+    api_key = api_key or key(provider)
     if not api_key:
-        raise CloudError("还没填百炼的密钥")
+        raise CloudError(f"还没填{target.name}的密钥")
     body = {
         "model": MODEL,
         "messages": [
@@ -225,24 +248,24 @@ async def recognize(client: httpx.AsyncClient, pcm: bytes, context: str = "", ap
         if attempt and allowed and not await allowed():
             raise UploadStopped
         try:
-            r = await client.post(URL, json=body, headers={"Authorization": f"Bearer {api_key}"}, timeout=120)
+            r = await client.post(target.url, json=body, headers={"Authorization": f"Bearer {api_key}"}, timeout=120)
         except httpx.HTTPError as e:
             if attempt == retries:
-                raise CloudError("连不上阿里云") from e
+                raise CloudError(f"连不上{target.name}") from e
             await asyncio.sleep(3 * (attempt + 1))
             continue
         if r.status_code == 200:
             try:
                 return r.json()["choices"][0]["message"]["content"] or ""
             except (ValueError, KeyError, IndexError, TypeError) as e:
-                raise CloudError("阿里云返回的结果看不懂") from e
+                raise CloudError(f"{target.name}返回的结果看不懂") from e
         if r.status_code in (401, 403):
-            raise CloudError("百炼的密钥不对，或者没开通这个模型")
+            raise CloudError(f"{target.name}的密钥不对，或者没开通这个模型")
         if r.status_code == 429 or r.status_code >= 500:
             if attempt < retries:
                 await asyncio.sleep(3 * (attempt + 1))
                 continue
-            raise CloudError("阿里云这会儿太忙")
+            raise CloudError(f"{target.name}这会儿太忙")
         log.warning("云端听写返回 %s", r.status_code)
-        raise CloudError("阿里云没认成")
-    raise CloudError("阿里云没认成")
+        raise CloudError(f"{target.name}没认成")
+    raise CloudError(f"{target.name}没认成")

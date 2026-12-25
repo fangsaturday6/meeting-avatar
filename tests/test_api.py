@@ -978,14 +978,75 @@ def test_local_page_can_still_receive_events(client):
         assert ws.receive_json()["type"] == "snapshot"
 
 
-def test_cloud_key_controls_are_separate_from_upload_consent(client, monkeypatch, tmp_path):
+@pytest.fixture
+def cloud_keys(monkeypatch, tmp_path):
     from avatar import cloud_ears
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("AIROUTER_API_KEY", raising=False)
     monkeypatch.setattr(cloud_ears, "KEY_FILE", tmp_path / "dashscope_key.txt")
+    monkeypatch.setattr(cloud_ears, "YUNFANG_KEY_FILE", tmp_path / "yunfang_key.txt", raising=False)
+    return cloud_ears
+
+
+def test_cloud_provider_switch_keeps_both_keys_private(client, cloud_keys):
+    path = "/api/cloud-asr/key"
+    yunfang = {"provider": "yunfang", "key": "test-only-yunfang"}
+    bailian = {"provider": "bailian", "key": "test-only-bailian"}
+    assert client.get("/api/cloud-asr").json() == {
+        "provider": "yunfang", "has_key": False, "source": "", "error": ""}
+    for stale in (bailian, {"key": bailian["key"]}):
+        reply = client.put(path, json=stale)
+        assert reply.status_code == 409 and stale["key"] not in reply.text
+    assert not cloud_keys.key("yunfang") and not cloud_keys.key("bailian")
+    saved = client.put(path, json=yunfang)
+    assert saved.json() == {"provider": "yunfang", "has_key": True, "source": "file", "error": ""}
+    assert client.patch("/api/settings", json={"cloud_provider": "unknown"}).status_code == 400
+    assert client.patch("/api/settings", json={"cloud_provider": "bailian"}).status_code == 200
+    assert client.get("/api/cloud-asr").json() == {
+        "provider": "bailian", "has_key": False, "source": "", "error": ""}
+    assert client.put(path, json=bailian).json() == {**saved.json(), "provider": "bailian"}
+    assert client.patch("/api/settings", json={"cloud_provider": "yunfang"}).status_code == 200
+    assert client.put(path, json={"provider": "bailian", "key": ""}).status_code == 409
+    with client.websocket_connect("/ws/events") as ws:
+        snapshot = ws.receive_json()["state"]
+        assert snapshot["cloud_asr"] == saved.json() and snapshot["settings"]["cloud_rehear"] is False
+        assert all(payload["key"] not in json.dumps(snapshot) for payload in (bailian, yunfang))
+    assert cloud_keys.key("yunfang") == yunfang["key"]
+    assert client.put(path, json={"provider": "yunfang", "key": ""}).json()["has_key"] is False
+    assert cloud_keys.key("bailian") == bailian["key"]
+
+
+def test_cloud_consent_is_bound_to_the_provider_shown_on_screen(client, cloud_keys):
+    path = "/api/settings"
+    for stale in ({}, {"expected_cloud_provider": "bailian"}):
+        assert client.patch(path, json={"cloud_rehear": True, **stale}).status_code == 409
+        assert not client.hub.settings.cloud_rehear
+    consent = {"cloud_rehear": True, "expected_cloud_provider": "yunfang"}
+    assert client.patch(path, json=consent).json()["settings"]["cloud_rehear"]
+    client.patch(path, json={"cloud_rehear": False, "cloud_provider": "bailian"})
+    assert client.patch(path, json=consent).status_code == 409
+    assert client.patch(path, json={"cloud_rehear": True}).status_code == 200
+
+
+def test_cloud_yunfang_env_protects_only_its_own_key(client, cloud_keys, monkeypatch):
+    monkeypatch.setenv("AIROUTER_API_KEY", "test-only-yunfang-env")
+    assert client.get("/api/cloud-asr").json() == {
+        "provider": "yunfang", "has_key": True, "source": "env", "error": ""}
+    for key in ("", "test-only-ignored"):
+        reply = client.put("/api/cloud-asr/key", json={"provider": "yunfang", "key": key})
+        assert reply.status_code == 409 and "test-only" not in reply.text
+    assert client.patch("/api/settings", json={"cloud_provider": "bailian"}).status_code == 200
+    assert not client.get("/api/cloud-asr").json()["has_key"]
+    assert client.put("/api/cloud-asr/key", json={"key": "test-only-bailian"}).status_code == 200
+    assert cloud_keys.key("bailian") == "test-only-bailian"
+
+
+def test_cloud_key_controls_are_separate_from_upload_consent(client, monkeypatch, cloud_keys):
+    assert client.patch("/api/settings", json={"cloud_provider": "bailian"}).status_code == 200
     path = "/api/cloud-asr/key"
     key = "example-test-only"
     saved = client.put(path, json={"key": key})
-    assert saved.json() == {"has_key": True, "source": "file", "error": ""}
+    assert saved.json() == {"provider": "bailian", "has_key": True, "source": "file", "error": ""}
     assert client.get("/api/cloud-asr").json() == saved.json()
     state = client.get("/api/state")
     assert key not in state.text and state.json()["cloud_asr"] == saved.json()
@@ -993,16 +1054,16 @@ def test_cloud_key_controls_are_separate_from_upload_consent(client, monkeypatch
     for bad in ("invalid format", key * 15, "   ", "#example123"):
         reply = client.put(path, json={"key": bad})
         assert reply.status_code in (400, 422) and bad not in reply.text
-        assert cloud_ears.key() == key
+        assert cloud_keys.key() == key
 
     monkeypatch.setenv("DASHSCOPE_API_KEY", "environment-test-only")
-    assert client.get("/api/cloud-asr").json() == {"has_key": True, "source": "env", "error": ""}
+    assert client.get("/api/cloud-asr").json() == {"provider": "bailian", "has_key": True, "source": "env", "error": ""}
     assert client.put(path, json={"key": ""}).status_code == 409
     assert client.put(path, json={"key": "ignored-test-only"}).status_code == 409
     monkeypatch.delenv("DASHSCOPE_API_KEY")
-    assert cloud_ears.key() == key
-    assert client.put(path, json={"key": ""}).json() == {"has_key": False, "source": "", "error": ""}
-    assert not cloud_ears.KEY_FILE.exists()
+    assert cloud_keys.key() == key
+    assert client.put(path, json={"key": ""}).json() == {"provider": "bailian", "has_key": False, "source": "", "error": ""}
+    assert not cloud_keys.KEY_FILE.exists()
 
 
 def test_invalid_claude_token_is_not_echoed(client):

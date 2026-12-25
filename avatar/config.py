@@ -58,7 +58,8 @@ class Settings:
     barge_grace: float = 0.5     # 刚开口的这段时间内不算打断（防回声误触发）
     keep_audio: str = "two_hours"  # 录音留多久，见 KEEP_AUDIO。文字和声纹总是留着
     announce: bool = True        # 开会时先说一句「这场会我会记录」
-    cloud_rehear: bool = False   # 散会后把录音交给阿里云百炼的大模型听写重认（更准，录音会上传；要填密钥）
+    cloud_rehear: bool = False   # 会后上传录音和常用词给所选服务商重听，须单独开启
+    cloud_provider: str = "yunfang"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -81,6 +82,8 @@ class Settings:
                 raise ValueError(f"{f.name} 的类型不对")
             if f.name == "brain_provider" and new not in ("claude", "codex"):
                 raise ValueError("会议大脑只能选 Claude 或 Codex")
+            if f.name == "cloud_provider" and new not in ("yunfang", "bailian"):
+                raise ValueError("云端重听只能选云坊或阿里云百炼")
             if f.name == "voice" and new not in VOICES:
                 raise ValueError("没有这个嗓音")
             if f.name == "scene" and new not in SCENES:
@@ -118,6 +121,12 @@ class Settings:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (ValueError, OSError):
                 return s  # 文件坏了就用默认值
+            if isinstance(data, dict) and data.get("cloud_rehear") is True:
+                # 老版本只支持百炼，升级时不自动改变已获许可的上传目标。
+                if "cloud_provider" not in data:
+                    s.cloud_provider = "bailian"
+                elif data["cloud_provider"] not in ("yunfang", "bailian"):
+                    data = {**data, "cloud_rehear": False}
             for key, value in (data.items() if isinstance(data, dict) else ()):
                 try:
                     s.update({key: value})
@@ -246,7 +255,7 @@ def child_env() -> dict:
             _looked_at = 0.0 if _answers(_child_env) else time.monotonic()
             if stale and _proxy_in(_child_env) != before:
                 log.warning("代理换了地方，之后起的子进程改用新的")
-        return dict(_child_env)
+        return {k: v for k, v in _child_env.items() if k not in ("AIROUTER_API_KEY", "DASHSCOPE_API_KEY")}
 
 
 def proxy_url(env: dict | None = None) -> str | None:

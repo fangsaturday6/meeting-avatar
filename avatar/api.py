@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from urllib.parse import urlsplit
 
@@ -176,6 +177,8 @@ class Hub:
         self.system_audio = AudioIn(self.meeting, self.system_ears, self.audio_store, channel="system")
         self.ready = {"ears": False, "speakers": False, "local_voice": False}
         self.cloud_error = ""                           # 上一回云端重听为什么没认成（给人看的话）
+        self.cloud_key_lock = asyncio.Lock()
+        self._cloud_revision = 0
 
     def _speech(self, channel: str, on: bool, ago: float = 0.0) -> None:
         """两路声音合成一个「有没有人在说话」交给接话逻辑：哪一路有人说就算有，两路都停了才算停。"""
@@ -391,21 +394,30 @@ class Hub:
         if not mid or m.active or not self.settings.cloud_rehear or m.private:
             return None
 
+        provider = self.settings.cloud_provider
+        revision = self._cloud_revision
+
+        def current() -> bool:
+            return (self.settings.cloud_rehear and self.settings.cloud_provider == provider
+                    and self._cloud_revision == revision)
+
         async def allowed() -> bool:
             # 删除或更换密钥后，后续分块和重试都不能再使用旧凭据。
-            if await asyncio.to_thread(cloud_ears.key) != api_key:
+            if not current() or await asyncio.to_thread(cloud_ears.key, provider) != api_key:
                 return False
             # 历史会议重新分人时用的是临时副本。每次发出录音前再读一次私密标记。
             if m is not self.meeting:
                 meta = await asyncio.to_thread(self.archive.meta, mid)
                 if not meta or meta["private"]:
                     return False
-            return (self.settings.cloud_rehear and m.record_id == mid and not m.active and not m.private
+            return (current() and m.record_id == mid and not m.active and not m.private
                     and not (self.meeting.record_id == mid and self.meeting.private))
 
-        api_key = await asyncio.to_thread(cloud_ears.key)
+        api_key = await asyncio.to_thread(cloud_ears.key, provider)
+        if not current():
+            return None
         if not api_key:
-            self._cloud_failed("还没填百炼的密钥")
+            self._cloud_failed(f"还没填{cloud_ears.service(provider).name}的密钥")
             return None
         channel_of = await self._channel_of(mid, m)
         try:
@@ -425,7 +437,7 @@ class Hub:
                 if not await allowed():
                     return None
                 try:
-                    again = await cloud_ears.recognize(client, pcm, context, api_key, allowed=allowed)
+                    again = await cloud_ears.recognize(client, pcm, context, api_key, provider=provider, allowed=allowed)
                 except cloud_ears.UploadStopped:
                     return None
                 except cloud_ears.CloudError as e:
@@ -440,9 +452,9 @@ class Hub:
                 parts = await asyncio.to_thread(cloud_ears.spread, b.texts, again)
                 new_text.update({lid: t for lid, t in zip(b.line_ids, parts) if t})
                 done += 1
-        self._cloud_failed(error if failed and not done else "")
-        if m.record_id != mid or m.active:
+        if not await allowed():
             return None
+        self._cloud_failed(error if failed and not done else "")
         if not done:
             return None
         lines = {l.id: l for l in m.lines}
@@ -651,6 +663,11 @@ class Hub:
     def _settings_changed(self, changed: list[str], source: str) -> None:
         if self.save_settings:
             self.settings.save()
+        if "cloud_provider" in changed or "cloud_rehear" in changed:
+            self._cloud_revision += 1
+        if "cloud_provider" in changed:
+            self.cloud_error = ""
+            self.meeting.emit("cloud_asr", **self.cloud_state())
         if "brain_provider" in changed:
             self.meeting.set_flag("login_ok", True)
             self.meeting.set_flag("brain_ok", True)
@@ -839,8 +856,28 @@ class Hub:
 
     def cloud_state(self) -> dict:
         """云端重听：填没填密钥（密钥本身不出后台）、上一回为什么没认成。"""
-        source = "env" if cloud_ears.env_key() else "file" if cloud_ears.key() else ""
-        return {"has_key": bool(source), "source": source, "error": self.cloud_error}
+        provider = self.settings.cloud_provider
+        source = "env" if cloud_ears.env_key(provider) else "file" if cloud_ears.key(provider) else ""
+        return {"provider": provider, "has_key": bool(source), "source": source, "error": self.cloud_error}
+
+    async def set_cloud_key(self, provider: str, key: str) -> dict:
+        async with self.cloud_key_lock:
+            if provider != self.settings.cloud_provider:
+                raise HTTPException(409, "服务商已切换，请确认当前选择后再操作")
+            target = cloud_ears.service(provider)
+            if cloud_ears.env_key(provider):
+                raise HTTPException(409, f"正在使用环境变量 {target.env}，请在启动后台的环境中修改")
+            try:
+                await asyncio.to_thread(cloud_ears.save_key, key, provider)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            except OSError as e:
+                raise HTTPException(500, f"无法更新{target.name}密钥，请检查工作目录的写入权限") from e
+            self._cloud_revision += 1
+            self.cloud_error = ""
+            state = self.cloud_state()
+            self.meeting.emit("cloud_asr", **state)
+            return state
 
     async def close(self) -> None:
         for t in [*self.minuting.values(), *self.polishing.values(), *self._bg]:
@@ -926,7 +963,8 @@ class PeopleIn(BaseModel):
 
 
 class CloudKeyIn(BaseModel):
-    key: str = Field(max_length=200)          # 阿里云百炼的密钥；空的就是删掉
+    provider: Literal["yunfang", "bailian"] = "bailian"  # 旧页面只能操作百炼
+    key: str = Field(max_length=200, repr=False)
 
 
 class ClaudeTokenIn(BaseModel):
@@ -1132,27 +1170,15 @@ def create_app(hub: Hub | None = None) -> FastAPI:
         hub.meeting.emit("agents", clients=clients)
         return {"clients": clients}
 
-    # ---------- 云端重听（阿里云百炼） ----------
+    # ---------- 云端重听 ----------
     @app.get("/api/cloud-asr")
     async def get_cloud_asr():
         return await asyncio.to_thread(h().cloud_state)
 
     @app.put("/api/cloud-asr/key")
     async def put_cloud_key(body: CloudKeyIn):
-        """存百炼的密钥（只存在本机 workspace/dashscope_key.txt，接口和页面都读不回来）。空的就是删掉。"""
-        hub = h()
-        if cloud_ears.env_key():
-            raise HTTPException(409, "正在使用环境变量 DASHSCOPE_API_KEY，请在启动后台的环境中修改")
-        try:
-            await asyncio.to_thread(cloud_ears.save_key, body.key)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        except OSError as e:
-            raise HTTPException(500, "无法更新百炼密钥，请检查工作目录的写入权限") from e
-        hub.cloud_error = ""
-        state = await asyncio.to_thread(hub.cloud_state)
-        hub.meeting.emit("cloud_asr", **state)
-        return state
+        """只更新当前服务商的本机密钥。空字符串表示删除。"""
+        return await h().set_cloud_key(body.provider, body.key)
 
     # ---------- 本机 claude 的登录 ----------
     @app.get("/api/claude-login")
@@ -1285,6 +1311,13 @@ def create_app(hub: Hub | None = None) -> FastAPI:
     @app.patch("/api/settings")
     async def patch_settings(body: dict):
         hub = h()
+        if "cloud_provider" in body and hub.cloud_key_lock.locked():
+            raise HTTPException(409, "正在保存密钥，请稍后再切换服务商")
+        # 旧页面只展示百炼。开启重听时，校验用户看到的上传目标，防止另一窗口刚切换了服务商。
+        if body.get("cloud_rehear") is True:
+            target = body.get("cloud_provider", hub.settings.cloud_provider)
+            if body.get("expected_cloud_provider", body.get("cloud_provider", "bailian")) != target:
+                raise HTTPException(409, "重听服务商已切换，请确认上传目标后再开启")
         if ("brain_provider" in body and body["brain_provider"] != hub.settings.brain_provider
                 and (hub.meeting.active or hub.minuting or hub.redoing or hub.polishing)):
             raise HTTPException(409, "请等会议和会后整理结束，再切换会议大脑")
@@ -1292,7 +1325,10 @@ def create_app(hub: Hub | None = None) -> FastAPI:
             changed = hub.meeting.change_settings(body)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-        return {"settings": hub.settings.to_dict(), "changed": changed}
+        result = {"settings": hub.settings.to_dict(), "changed": changed}
+        if "cloud_provider" in body:
+            result["cloud_asr"] = hub.cloud_state()
+        return result
 
     # ---------- 事件流 ----------
     @app.websocket("/ws/events")

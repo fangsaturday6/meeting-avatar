@@ -15,5 +15,6 @@ app/dist/
 .claude/settings.local.json
 claude_token.txt
 dashscope_key.txt
+yunfang_key.txt
 .coverage
 .ruff_cache/

@@ -51,7 +51,7 @@ export const api = {
   connectAgent: (id, connected) => call('PUT', `/api/agents/${encodeURIComponent(id)}`, { connected }),
   glossary: () => call('GET', '/api/glossary'),
   saveGlossary: (text) => call('PUT', '/api/glossary', { text }),
-  saveCloudKey: (key) => call('PUT', '/api/cloud-asr/key', { key }),
+  saveCloudKey: (provider, key) => call('PUT', '/api/cloud-asr/key', { provider, key }),
   saveClaudeToken: (token) => call('PUT', '/api/claude-login/token', { token }),
   importGlossary: (name, text) => call('POST', '/api/glossary/import', { name, text }),
 };
@@ -84,7 +84,7 @@ export function reduce(state, ev) {
     case 'projects': state.projects = ev.projects; return 'settings';
     case 'agents': if (state.agents) state.agents.clients = ev.clients; return 'agents';
     case 'glossary': state.glossary = { text: ev.text, count: ev.count }; return 'glossary';
-    case 'cloud_asr': state.cloud_asr = { has_key: ev.has_key, source: ev.source, error: ev.error }; return 'settings';
+    case 'cloud_asr': state.cloud_asr = { provider: ev.provider, has_key: ev.has_key, source: ev.source, error: ev.error }; return 'settings';
     case 'polishing': state.polishing = ev.polishing; return 'settings';
     case 'minutes':     // 一场会的纪要开始整理 / 整理完了
       state.minuting = state.minuting.filter((id) => id !== ev.id);

@@ -19,7 +19,7 @@ PANEL_IDS = ["panel", "tab-notes", "tab-settings", "alerts", "btn-meetings", "ta
              "set-voice", "set-speed", "set-skills", "set-announce", "mic-select", "speaker-select", "set-keep-audio", "settings-error",
              "set-brain-provider", "brain-provider-note", "codex-login-error", "claude-skills-row",
              "claude-token-row", "set-claude-token", "claude-login-error",
-             "set-cloud-rehear", "cloud-key-row", "set-cloud-key", "cloud-error",
+             "set-cloud-provider", "set-cloud-rehear", "cloud-key-row", "cloud-key-label", "set-cloud-key", "cloud-error",
              "speech-recognition", "cloud-key-status", "btn-cloud-save", "btn-cloud-remove", "cloud-note",
              "glossary", "glossary-count", "glossary-text", "btn-glossary-import", "glossary-file", "glossary-error",
              "agents", "agent-claude", "agent-codex", "btn-copy-agent-guide", "agents-error"]
@@ -138,7 +138,11 @@ def test_cloud_opt_in_discloses_audio_and_glossary(client):
 
 def test_cloud_key_is_available_without_enabling_uploads(client):
     html = client.get("/panel").text
-    assert "语音识别" in html and "百炼 API Key" in html
+    assert "语音识别" in html
+    providers = re.search(r'<select[^>]*id="set-cloud-provider"[^>]*>(.*?)</select>', html, re.S)[1]
+    assert 'value="yunfang"' in providers and 'value="bailian"' in providers
+    panel = html + client.get("/static/panel.js").text
+    assert "云坊 LLM Key" in panel and "百炼 API Key" in panel
     assert "hidden" not in re.search(r'<[^>]+id="cloud-key-row"[^>]*>', html)[0]
     field = re.search(r'<input id="set-cloud-key"[^>]*>', html)[0]
     assert 'type="password"' in field and 'name=' not in field

@@ -113,6 +113,8 @@ button.who:hover { color: var(--ink); text-decoration: underline; }
 #speech-recognition h2 { font-size: 14px; color: var(--ink); margin: 0; }
 .cloud-options { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
 .cloud-options p { margin: 0; overflow-wrap: anywhere; }
+#settings .cloud-provider { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; margin: 4px 0; }
+#cloud-warning { color: var(--ink); }
 #cloud-key-row { flex-wrap: wrap; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 9px; }
 #cloud-key-status { margin-right: auto; }
 #btn-cloud-remove { border: 0; background: transparent; padding: 2px 0; }
